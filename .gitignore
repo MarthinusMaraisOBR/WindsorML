@@ -12,6 +12,12 @@
 *.foam
 *.OpenFOAM
 
+*.stl
+*.STL
+
+*.csv
+*.CSV
+
 # Backup files
 *~
 *.bak
