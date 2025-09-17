@@ -1,0 +1,319 @@
+#!/bin/bash
+# FIXED Enhanced cleanup script for OpenFOAM - PRESERVES RESULTS AND PLOTS
+
+echo "========================================================================"
+echo "OpenFOAM Cleanup Script - PRESERVES run_X/ RESULTS AND PLOTS"
+echo "========================================================================"
+
+# FIXED: Remove PNG files ONLY from temporary locations, NOT from run_X/ directories
+echo "Removing temporary PNG files (PRESERVING run_X/ plots)..."
+
+# Count PNG files in run_X directories (these should be preserved)
+PRESERVED_PNG_COUNT=0
+if ls run_*/*.png 2>/dev/null; then
+    PRESERVED_PNG_COUNT=$(find run_* -name "*.png" -type f 2>/dev/null | wc -l)
+fi
+
+REMOVED_PNG_COUNT=0
+
+# Remove PNG files from postProcessing (temporary)
+if [ -d "postProcessing" ]; then
+    TEMP_COUNT=$(find postProcessing -name "*.png" -type f 2>/dev/null | wc -l)
+    if [ $TEMP_COUNT -gt 0 ]; then
+        find postProcessing -name "*.png" -type f -delete
+        REMOVED_PNG_COUNT=$((REMOVED_PNG_COUNT + TEMP_COUNT))
+        echo "  Removed $TEMP_COUNT PNG files from postProcessing/"
+    fi
+fi
+
+# Remove PNG files from VTP_Output directory (temporary)
+if [ -d "VTP_Output" ]; then
+    TEMP_COUNT=$(find VTP_Output -name "*.png" -type f 2>/dev/null | wc -l)
+    if [ $TEMP_COUNT -gt 0 ]; then
+        find VTP_Output -name "*.png" -type f -delete
+        REMOVED_PNG_COUNT=$((REMOVED_PNG_COUNT + TEMP_COUNT))
+        echo "  Removed $TEMP_COUNT PNG files from VTP_Output/"
+    fi
+fi
+
+# Remove PNG files from Plots directory (temporary)
+if [ -d "Plots" ]; then
+    TEMP_COUNT=$(find Plots -name "*.png" -type f 2>/dev/null | wc -l)
+    if [ $TEMP_COUNT -gt 0 ]; then
+        find Plots -name "*.png" -type f -delete
+        REMOVED_PNG_COUNT=$((REMOVED_PNG_COUNT + TEMP_COUNT))
+        echo "  Removed $TEMP_COUNT PNG files from Plots/"
+    fi
+fi
+
+# Remove PNG files from root directory only (not subdirectories)
+ROOT_PNG_COUNT=$(find . -maxdepth 1 -name "*.png" -type f 2>/dev/null | wc -l)
+if [ $ROOT_PNG_COUNT -gt 0 ]; then
+    find . -maxdepth 1 -name "*.png" -type f -delete
+    REMOVED_PNG_COUNT=$((REMOVED_PNG_COUNT + ROOT_PNG_COUNT))
+    echo "  Removed $ROOT_PNG_COUNT PNG files from root directory"
+fi
+
+echo "  CRITICAL: Preserved $PRESERVED_PNG_COUNT PNG plot files in run_X/ directories"
+echo "  Removed $REMOVED_PNG_COUNT temporary PNG files"
+
+# CRITICAL FIX: Remove VTP files ONLY from temporary locations, NOT from run_X/ directories
+echo "Removing temporary VTP files (PRESERVING run_X/ results)..."
+
+# Count VTP files in run_X directories (these should be preserved)
+PRESERVED_VTP_COUNT=0
+if ls run_*/*.vtp run_*/slices/*.vtp 2>/dev/null; then
+    PRESERVED_VTP_COUNT=$(find run_* -name "*.vtp" -type f 2>/dev/null | wc -l)
+fi
+
+REMOVED_VTP_COUNT=0
+
+# Remove VTP files from postProcessing (temporary)
+if [ -d "postProcessing" ]; then
+    TEMP_COUNT=$(find postProcessing -name "*.vtp" -type f 2>/dev/null | wc -l)
+    if [ $TEMP_COUNT -gt 0 ]; then
+        find postProcessing -name "*.vtp" -type f -delete
+        REMOVED_VTP_COUNT=$((REMOVED_VTP_COUNT + TEMP_COUNT))
+        echo "  Removed $TEMP_COUNT VTP files from postProcessing/"
+    fi
+fi
+
+# Remove VTP files from VTP_Output directory (temporary)
+if [ -d "VTP_Output" ]; then
+    TEMP_COUNT=$(find VTP_Output -name "*.vtp" -type f 2>/dev/null | wc -l)
+    if [ $TEMP_COUNT -gt 0 ]; then
+        find VTP_Output -name "*.vtp" -type f -delete
+        REMOVED_VTP_COUNT=$((REMOVED_VTP_COUNT + TEMP_COUNT))
+        echo "  Removed $TEMP_COUNT VTP files from VTP_Output/"
+    fi
+fi
+
+# Remove VTP files from root directory only (not subdirectories)
+ROOT_VTP_COUNT=$(find . -maxdepth 1 -name "*.vtp" -type f 2>/dev/null | wc -l)
+if [ $ROOT_VTP_COUNT -gt 0 ]; then
+    find . -maxdepth 1 -name "*.vtp" -type f -delete
+    REMOVED_VTP_COUNT=$((REMOVED_VTP_COUNT + ROOT_VTP_COUNT))
+    echo "  Removed $ROOT_VTP_COUNT VTP files from root directory"
+fi
+
+echo "  CRITICAL: Preserved $PRESERVED_VTP_COUNT VTP files in run_X/ directories"
+echo "  Removed $REMOVED_VTP_COUNT temporary VTP files"
+
+# Remove all postProcessing data
+echo "Removing postProcessing data..."
+
+# Remove force coefficient data
+echo "  Removing force coefficient data..."
+rm -rf postProcessing/forceCoeffs1/* 2>/dev/null
+
+# Remove VTP files (cuttingPlane and surfaces) - now redundant but kept for clarity
+echo "  Removing VTP files from postProcessing..."
+rm -rf postProcessing/cuttingPlane/* 2>/dev/null
+rm -rf postProcessing/surfaces/* 2>/dev/null
+
+# Remove sampling data
+echo "  Removing sample data..."
+rm -rf postProcessing/sampleDict/* 2>/dev/null
+rm -rf postProcessing/sampleDict.off/* 2>/dev/null
+
+# Remove field averaging data
+echo "  Removing average field data..."
+rm -rf postProcessing/Average/* 2>/dev/null
+
+# Remove wall shear stress data
+echo "  Removing wall shear stress data..."
+rm -rf postProcessing/wallshearstress/* 2>/dev/null
+
+# Remove y+ data
+echo "  Removing y+ data..."
+rm -rf postProcessing/yplus/* 2>/dev/null
+
+# Remove any other postProcessing subdirectories
+echo "  Removing other postProcessing subdirectories..."
+rm -rf postProcessing/combinedSurfaces/* 2>/dev/null
+rm -rf postProcessing/patchSurfaces/* 2>/dev/null
+
+echo "  PostProcessing cleanup completed"
+
+# Remove VTP_Output directory if it exists (from your postpro script)
+if [ -d "VTP_Output" ]; then
+    echo "Removing VTP_Output directory..."
+    rm -rf VTP_Output
+    echo "  VTP_Output directory removed"
+fi
+
+# Remove Plots directory if it exists (from your postpro script)
+if [ -d "Plots" ]; then
+    echo "Removing Plots directory..."
+    rm -rf Plots
+    echo "  Plots directory removed"
+fi
+
+# Remove processor directories
+echo "Removing processor directories..."
+rm -rf processor*
+
+# Remove solution time directories (keep 0.org)
+echo "Removing solution files..."
+time_dirs=$(find . -maxdepth 1 -type d -regex './[0-9]+\(\.[0-9]+\)*' -not -name "0.org" | sort)
+if [ -n "$time_dirs" ]; then
+    for dir in $time_dirs; do
+        echo "  Removing $dir"
+        rm -rf "$dir"
+    done
+    echo "  Successfully removed solution files"
+else
+    echo "  No solution files found to remove"
+fi
+
+# Remove mesh-related files
+echo "Removing mesh files..."
+
+# Remove polyMesh files
+if [ -d "constant/polyMesh" ]; then
+    echo "  Removing polyMesh files"
+    rm -rf constant/polyMesh/*
+    echo "  polyMesh files removed"
+else
+    echo "  No polyMesh directory found"
+fi
+
+# Remove extended feature mesh files
+if [ -d "constant/extendedFeatureEdgeMesh" ]; then
+    echo "  Removing extendedFeatureEdgeMesh files"
+    rm -rf constant/extendedFeatureEdgeMesh
+    echo "  extendedFeatureEdgeMesh files removed"
+fi
+
+# Remove eMesh files in triSurface
+if [ -d "constant/triSurface" ]; then
+    echo "  Removing eMesh files in triSurface"
+    rm -f constant/triSurface/*.eMesh
+    echo "  eMesh files removed"
+fi
+
+# Remove snappyHexMesh temporary files
+echo "  Removing snappyHexMesh temporary files"
+rm -rf constant/cellLevel constant/pointLevel constant/surfaceIndex
+rm -rf constant/polyMesh/refinementHistory constant/polyMesh/level*
+
+# Remove dynamicCode directory if it exists
+if [ -d "dynamicCode" ]; then
+    echo "  Removing dynamicCode directory"
+    rm -rf dynamicCode
+fi
+
+# Remove log files (but preserve run_X/ log files)
+echo "Removing temporary log files (preserving run_X/ logs)..."
+rm -f log.blockMesh log.surfaceFeatureExtract log.snappyHexMesh log.checkMesh log.renumberMesh
+rm -f log.potentialFoam log.decomposePar log.simpleFoam log.reconstructPar log.foamToVTK
+rm -f log.surfaces_cutting log.surfaces_patches log.postProcess log
+
+# Remove residual data files from root directory only (but preserve run_X/ data files)
+echo "Removing temporary residual data files (preserving run_X/ data)..."
+rm -f *_residuals.dat
+rm -f *_residuals_fixed.dat
+rm -f extracted_coefficients_*.dat
+rm -f force_coefficients_*.dat
+rm -f residuals_*.dat
+
+echo "Cleanup completed!"
+
+# Enhanced summary of what's preserved and what's cleaned
+echo ""
+echo "========================================================================"
+echo "CLEANUP SUMMARY"
+echo "========================================================================"
+
+# Check preserved results
+echo "PRESERVED RESULTS:"
+for run_dir in run_*; do
+    if [ -d "$run_dir" ]; then
+        echo "  📁 $run_dir/"
+        
+        # Count VTP files in slices
+        if [ -d "$run_dir/slices" ]; then
+            SLICE_COUNT=$(ls -1 "$run_dir/slices/"*.vtp 2>/dev/null | wc -l)
+            if [ $SLICE_COUNT -gt 0 ]; then
+                echo "    ├── ✅ slices/ ($SLICE_COUNT VTP files preserved)"
+            else
+                echo "    ├── ⚠️  slices/ (empty)"
+            fi
+        fi
+        
+        # Check boundary VTP
+        if [ -f "$run_dir/boundary_"*".vtp" ]; then
+            echo "    ├── ✅ boundary VTP preserved"
+        else
+            echo "    ├── ⚠️  boundary VTP missing"
+        fi
+        
+        # Check PNG plot files (NEW)
+        PNG_COUNT=$(ls -1 "$run_dir"/*.png 2>/dev/null | wc -l)
+        if [ $PNG_COUNT -gt 0 ]; then
+            echo "    ├── ✅ PNG plots preserved ($PNG_COUNT files)"
+            ls -1 "$run_dir"/*.png 2>/dev/null | sed 's|.*|    │   ├── &|'
+        else
+            echo "    ├── ⚠️  PNG plots missing"
+        fi
+        
+        # Check data files (NEW)
+        DATA_COUNT=$(ls -1 "$run_dir"/*.dat 2>/dev/null | wc -l)
+        if [ $DATA_COUNT -gt 0 ]; then
+            echo "    ├── ✅ data files preserved ($DATA_COUNT files)"
+        else
+            echo "    ├── ⚠️  data files missing"
+        fi
+        
+        # Check other files
+        if [ -f "$run_dir/force_mom_"*".csv" ]; then
+            echo "    ├── ✅ force coefficients preserved"
+        fi
+        
+        if [ -f "$run_dir/ahmed_"*".stl" ]; then
+            echo "    └── ✅ geometry STL preserved"
+        fi
+    fi
+done
+
+# Check cleaned areas
+echo ""
+echo "CLEANED AREAS:"
+if [ -d "postProcessing" ]; then
+    remaining_files=$(find postProcessing/ -type f 2>/dev/null | wc -l)
+    if [ $remaining_files -gt 0 ]; then
+        echo "  ⚠️  Warning: $remaining_files files still in postProcessing/"
+    else
+        echo "  ✅ postProcessing directory is clean"
+    fi
+else
+    echo "  ✅ postProcessing directory removed"
+fi
+
+# Final file checks
+REMAINING_TEMP_VTP=$(find . -name "*.vtp" -type f -not -path "./run_*/*" 2>/dev/null | wc -l)
+REMAINING_RESULT_VTP=$(find run_* -name "*.vtp" -type f 2>/dev/null | wc -l)
+REMAINING_TEMP_PNG=$(find . -name "*.png" -type f -not -path "./run_*/*" 2>/dev/null | wc -l)
+REMAINING_RESULT_PNG=$(find run_* -name "*.png" -type f 2>/dev/null | wc -l)
+
+echo "  ✅ Temporary VTP files removed: $REMOVED_VTP_COUNT"
+echo "  ⚠️  Remaining temporary VTP files: $REMAINING_TEMP_VTP"
+echo "  🎯 PRESERVED result VTP files: $REMAINING_RESULT_VTP"
+echo ""
+echo "  ✅ Temporary PNG files removed: $REMOVED_PNG_COUNT"
+echo "  ⚠️  Remaining temporary PNG files: $REMAINING_TEMP_PNG"
+echo "  🎯 PRESERVED result PNG plot files: $REMAINING_RESULT_PNG"
+
+if [ $REMAINING_TEMP_VTP -gt 0 ]; then
+    echo ""
+    echo "Remaining temporary VTP files (should investigate):"
+    find . -name "*.vtp" -type f -not -path "./run_*/*" 2>/dev/null | head -5
+fi
+
+if [ $REMAINING_TEMP_PNG -gt 0 ]; then
+    echo ""
+    echo "Remaining temporary PNG files (should investigate):"
+    find . -name "*.png" -type f -not -path "./run_*/*" 2>/dev/null | head -5
+fi
+
+echo "========================================================================"

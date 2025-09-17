@@ -1,0 +1,100 @@
+#!/bin/bash
+# Script to verify setup and prepare for multi-geometry runs
+
+cd ${0%/*} || exit 1    # Run from this directory
+
+echo "========================================================================"
+echo "OpenFOAM Multi-Geometry Setup Verification"
+echo "========================================================================"
+
+READY=true
+
+# 1. Check OpenFOAM environment
+echo "1. Checking OpenFOAM environment..."
+if [ -z "$WM_PROJECT" ]; then
+    echo "  ❌ OpenFOAM environment not loaded"
+    READY=false
+else
+    echo "  ✅ OpenFOAM environment loaded: $WM_PROJECT $WM_PROJECT_VERSION"
+fi
+
+# 2. Check geometry files
+echo ""
+echo "2. Checking geometry files..."
+GEOM_COUNT=0
+for i in {1..5}; do
+    if [ -f "constant/triSurface/ahmed_$i.stl" ]; then
+        echo "  ✅ ahmed_$i.stl found"
+        GEOM_COUNT=$((GEOM_COUNT + 1))
+    else
+        echo "  ❌ ahmed_$i.stl missing"
+    fi
+done
+
+# 3. Check geometry parameter files
+echo ""
+echo "3. Checking geometry parameter files..."
+if [ ! -d "geometries" ]; then
+    mkdir -p geometries
+fi
+
+PARAM_COUNT=0
+for i in {1..5}; do
+    if [ -f "geometries/geo_parameters_$i.csv" ]; then
+        echo "  ✅ geo_parameters_$i.csv found"
+        PARAM_COUNT=$((PARAM_COUNT + 1))
+    else
+        echo "  ⚠️  geo_parameters_$i.csv missing (REQUIRED for correct force coefficients!)"
+    fi
+done
+
+# 4. Check forceCoeffs1 file
+echo ""
+echo "4. Checking forceCoeffs1 file..."
+if [ -f "system/forceCoeffs1" ]; then
+    echo "  ✅ system/forceCoeffs1 found"
+    if grep -q "lRef" system/forceCoeffs1 && grep -q "Aref" system/forceCoeffs1; then
+        echo "  ✅ lRef and Aref parameters found"
+    else
+        echo "  ❌ Missing lRef or Aref parameters in forceCoeffs1"
+        READY=false
+    fi
+else
+    echo "  ❌ system/forceCoeffs1 not found"
+    READY=false
+fi
+
+# 5. Create backup of original files
+echo ""
+echo "5. Creating backup of original dictionary files..."
+if [ ! -f "system/surfaceFeatureExtractDict.orig" ]; then
+    cp system/surfaceFeatureExtractDict system/surfaceFeatureExtractDict.orig
+    echo "  ✅ Backed up surfaceFeatureExtractDict"
+fi
+if [ ! -f "system/snappyHexMeshDict.orig" ]; then
+    cp system/snappyHexMeshDict system/snappyHexMeshDict.orig
+    echo "  ✅ Backed up snappyHexMeshDict"
+fi
+if [ ! -f "system/forceCoeffs1.orig" ]; then
+    cp system/forceCoeffs1 system/forceCoeffs1.orig
+    echo "  ✅ Backed up forceCoeffs1"
+fi
+
+# Summary
+echo ""
+echo "========================================================================"
+if [ "$READY" = true ] && [ $GEOM_COUNT -gt 0 ] && [ $PARAM_COUNT -eq $GEOM_COUNT ]; then
+    echo "✅ READY TO RUN!"
+    echo "Found $GEOM_COUNT geometry files with matching parameter files"
+    echo "Run './runAllGeometries' to start"
+else
+    echo "❌ NOT READY - Please fix the issues above"
+    if [ $PARAM_COUNT -ne $GEOM_COUNT ]; then
+        echo ""
+        echo "CRITICAL: All geo_parameters_X.csv files are REQUIRED!"
+        echo "Each geometry has different dimensions and needs correct frontal area."
+    fi
+fi
+echo "========================================================================"
+
+exit 0

@@ -1,0 +1,167 @@
+#!/bin/bash
+# Fixed residuals extraction using simple AWK syntax
+
+echo "========================================================================"
+echo "FIXED RESIDUALS EXTRACTION - SIMPLE AWK VERSION"
+echo "========================================================================"
+
+GEOM_NUM=5
+RUN_DIR="run_$GEOM_NUM"
+LOG_FILE="log.simpleFoam"
+
+echo "Extracting residuals data for geometry $GEOM_NUM..."
+
+# FIXED: Simple AWK script without match() function
+{
+    echo "# Iteration Ux Uy Uz p k omega"
+    
+    awk '
+    BEGIN { 
+        iteration = 0 
+        ux_final = ""; uy_final = ""; uz_final = ""; p_final = ""; k_final = ""; omega_final = ""
+    }
+    /^Time = / { 
+        iteration++ 
+        ux_final = ""; uy_final = ""; uz_final = ""; p_final = ""; k_final = ""; omega_final = ""
+    }
+    /smoothSolver:.*Solving for Ux.*Final residual = / { 
+        # Extract Final residual value using simple field splitting
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))  # Remove trailing comma
+                ux_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for Uy.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                uy_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for Uz.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                uz_final = $(i+2)
+                break
+            }
+        }
+    }
+    /GAMG:.*Solving for p.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                p_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for k.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                k_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for omega.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                omega_final = $(i+2)
+                break
+            }
+        }
+    }
+    /ExecutionTime/ { 
+        if (ux_final != "" && uy_final != "" && uz_final != "" && p_final != "" && k_final != "" && omega_final != "") {
+            printf "%d %s %s %s %s %s %s\n", iteration, ux_final, uy_final, uz_final, p_final, k_final, omega_final
+        }
+    }
+    ' "$LOG_FILE"
+} > "$RUN_DIR/residuals_geom$GEOM_NUM.dat"
+
+RESIDUAL_LINES=$(grep -v '^#' "$RUN_DIR/residuals_geom$GEOM_NUM.dat" | wc -l)
+echo "✅ Extracted $RESIDUAL_LINES residual data points"
+
+if [ $RESIDUAL_LINES -gt 0 ]; then
+    echo "Sample residuals data (first 5 lines):"
+    head -6 "$RUN_DIR/residuals_geom$GEOM_NUM.dat"
+    
+    echo ""
+    echo "Last 3 residuals data points:"
+    tail -3 "$RUN_DIR/residuals_geom$GEOM_NUM.dat"
+    
+    # Generate residuals plot
+    echo ""
+    echo "Creating residuals plot..."
+    gnuplot << 'EOG' 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1200,800
+set output 'run_5/residuals_geom5.png'
+
+set title "Geometry 5: Residuals Convergence" font 'Arial,14'
+set xlabel "Iteration" font 'Arial,12'
+set ylabel "Residual" font 'Arial,12'
+set logscale y
+set grid
+set key top right
+
+# Use actual iteration range from data
+stats "run_5/residuals_geom5.dat" using 1 nooutput
+set xrange [0:STATS_max]
+
+# Plot columns: 1 (Iteration), 2 (Ux), 3 (Uy), 4 (Uz), 5 (p), 6 (k), 7 (omega)
+plot "run_5/residuals_geom5.dat" using 1:2 with lines linewidth 2 linecolor rgb "red" title "Ux", \
+     "run_5/residuals_geom5.dat" using 1:3 with lines linewidth 2 linecolor rgb "green" title "Uy", \
+     "run_5/residuals_geom5.dat" using 1:4 with lines linewidth 2 linecolor rgb "blue" title "Uz", \
+     "run_5/residuals_geom5.dat" using 1:5 with lines linewidth 2 linecolor rgb "purple" title "p", \
+     "run_5/residuals_geom5.dat" using 1:6 with lines linewidth 2 linecolor rgb "orange" title "k", \
+     "run_5/residuals_geom5.dat" using 1:7 with lines linewidth 2 linecolor rgb "brown" title "omega"
+EOG
+    
+    if [ -f "$RUN_DIR/residuals_geom$GEOM_NUM.png" ]; then
+        echo "✅ Created $RUN_DIR/residuals_geom$GEOM_NUM.png"
+        echo "📊 Plot shows convergence of all 6 variables on logarithmic scale"
+    else
+        echo "❌ Failed to create residuals plot"
+    fi
+    
+else
+    echo "❌ Still no residual data extracted"
+    echo ""
+    echo "Debug: Testing manual extraction for one line..."
+    echo "Sample Ux line:"
+    grep "Solving for Ux" "$LOG_FILE" | head -1
+    
+    echo ""
+    echo "Manual field parsing test:"
+    grep "Solving for Ux" "$LOG_FILE" | head -1 | awk '{
+        for (i = 1; i <= NF; i++) {
+            printf "Field %d: %s\n", i, $i
+        }
+    }'
+fi
+
+echo ""
+echo "========================================================================"
+echo "SUMMARY"
+echo "========================================================================"
+
+if [ $RESIDUAL_LINES -gt 0 ]; then
+    echo "🎉 SUCCESS: Residuals extraction working!"
+    echo "📁 Generated files:"
+    ls -la "$RUN_DIR/residuals_geom$GEOM_NUM.dat" "$RUN_DIR/residuals_geom$GEOM_NUM.png" 2>/dev/null
+    echo ""
+    echo "🎯 Next step: Update your main postprocessing script with this simpler AWK approach"
+else
+    echo "❌ Residuals extraction still failing"
+    echo "🔧 Need to debug field parsing further"
+fi
+
+echo "========================================================================"

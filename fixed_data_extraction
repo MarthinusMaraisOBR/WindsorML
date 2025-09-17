@@ -1,0 +1,220 @@
+#!/bin/bash
+# Fixed data extraction that matches your OpenFOAM log format
+
+echo "========================================================================"
+echo "FIXED DATA EXTRACTION FOR YOUR OPENFOAM VERSION"
+echo "========================================================================"
+
+GEOM_NUM=5  # Test with geometry 5 (has current data)
+RUN_DIR="run_$GEOM_NUM"
+LOG_FILE="log.simpleFoam"
+
+echo "Extracting data for geometry $GEOM_NUM..."
+echo "Log file: $LOG_FILE ($(du -h $LOG_FILE | cut -f1))"
+
+# FIXED: Extract residual data with your actual log format
+echo "1. Extracting residuals data..."
+{
+    echo "# Iteration Ux Uy Uz p k omega"
+    
+    # Process the log file to extract residuals with your actual format
+    awk '
+    BEGIN { 
+        iteration = 0 
+        ux_final = ""; uy_final = ""; uz_final = ""; p_final = ""; k_final = ""; omega_final = ""
+    }
+    /^Time = / { 
+        iteration++ 
+        ux_final = ""; uy_final = ""; uz_final = ""; p_final = ""; k_final = ""; omega_final = ""
+    }
+    /smoothSolver:.*Solving for Ux.*Final residual = / { 
+        match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+        if (arr[1] != "") ux_final = arr[1]
+    }
+    /smoothSolver:.*Solving for Uy.*Final residual = / { 
+        match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+        if (arr[1] != "") uy_final = arr[1]
+    }
+    /smoothSolver:.*Solving for Uz.*Final residual = / { 
+        match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+        if (arr[1] != "") uz_final = arr[1]
+    }
+    /GAMG:.*Solving for p.*Final residual = / { 
+        match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+        if (arr[1] != "") p_final = arr[1]
+    }
+    /smoothSolver:.*Solving for k.*Final residual = / { 
+        match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+        if (arr[1] != "") k_final = arr[1]
+    }
+    /smoothSolver:.*Solving for omega.*Final residual = / { 
+        match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+        if (arr[1] != "") omega_final = arr[1]
+    }
+    /ExecutionTime/ { 
+        if (ux_final != "" && uy_final != "" && uz_final != "" && p_final != "" && k_final != "" && omega_final != "") {
+            printf "%d %s %s %s %s %s %s\n", iteration, ux_final, uy_final, uz_final, p_final, k_final, omega_final
+        }
+    }
+    ' "$LOG_FILE"
+} > "$RUN_DIR/residuals_geom$GEOM_NUM.dat"
+
+RESIDUAL_LINES=$(grep -v '^#' "$RUN_DIR/residuals_geom$GEOM_NUM.dat" | wc -l)
+echo "  ✅ Extracted $RESIDUAL_LINES residual data points"
+
+if [ $RESIDUAL_LINES -gt 0 ]; then
+    echo "  Sample residuals data (first 3 lines):"
+    head -4 "$RUN_DIR/residuals_geom$GEOM_NUM.dat"
+fi
+
+# FIXED: Extract force coefficients with your actual log format  
+echo ""
+echo "2. Extracting force coefficients data..."
+{
+    echo "# Iteration Cd Cl"
+    
+    # Process the log file to extract force coefficients with your actual format
+    awk '
+    BEGIN { 
+        iteration = 0
+        cd_value = ""
+        cl_value = ""
+    }
+    /^Time = / { 
+        iteration++
+        cd_value = ""
+        cl_value = ""
+    }
+    /^[[:space:]]*Cd:/ {
+        cd_value = $2  # First value after Cd:
+    }
+    /^[[:space:]]*Cl:/ {
+        cl_value = $2  # First value after Cl:
+        # When we get Cl (comes after Cd), output the pair
+        if (cd_value != "" && cl_value != "") {
+            printf "%d %s %s\n", iteration, cd_value, cl_value
+        }
+    }
+    ' "$LOG_FILE"
+} > "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat"
+
+FORCE_COEFF_LINES=$(grep -v '^#' "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat" | wc -l)
+echo "  ✅ Extracted $FORCE_COEFF_LINES force coefficient data points"
+
+if [ $FORCE_COEFF_LINES -gt 0 ]; then
+    echo "  Sample force coefficients data (first 3 lines):"
+    head -4 "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat"
+    
+    # Get final values for CSV files
+    FINAL_VALUES=$(grep -v '^#' "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat" | tail -n 1)
+    FINAL_ITERATION=$(echo $FINAL_VALUES | awk '{print $1}')
+    FINAL_CD=$(echo $FINAL_VALUES | awk '{print $2}')
+    FINAL_CL=$(echo $FINAL_VALUES | awk '{print $3}')
+    
+    echo "  Final values: Iteration $FINAL_ITERATION, Cd = $FINAL_CD, Cl = $FINAL_CL"
+    
+    # Update CSV files
+    echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+    echo "$FINAL_CD,$FINAL_CL" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+    echo "  ✅ Updated $RUN_DIR/force_mom_$GEOM_NUM.csv"
+fi
+
+# 3. Generate plots with fixed data
+echo ""
+echo "3. Generating plots with extracted data..."
+
+# Generate residuals plot
+if [ $RESIDUAL_LINES -gt 0 ]; then
+    echo "  Creating residuals plot..."
+    gnuplot << EOG 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1200,800
+set output '$RUN_DIR/residuals_geom$GEOM_NUM.png'
+
+set title "Geometry $GEOM_NUM: Residuals Convergence" font 'Arial,14'
+set xlabel "Iteration" font 'Arial,12'
+set ylabel "Residual" font 'Arial,12'
+set logscale y
+set grid
+set key top right
+
+# Use actual iteration range from data
+stats "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1 nooutput
+set xrange [0:STATS_max]
+
+# Plot columns: 1 (Iteration), 2 (Ux), 3 (Uy), 4 (Uz), 5 (p), 6 (k), 7 (omega)
+plot "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1:2 with lines linewidth 2 linecolor rgb "red" title "Ux", \\
+     "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1:3 with lines linewidth 2 linecolor rgb "green" title "Uy", \\
+     "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1:4 with lines linewidth 2 linecolor rgb "blue" title "Uz", \\
+     "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1:5 with lines linewidth 2 linecolor rgb "purple" title "p", \\
+     "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1:6 with lines linewidth 2 linecolor rgb "orange" title "k", \\
+     "$RUN_DIR/residuals_geom$GEOM_NUM.dat" using 1:7 with lines linewidth 2 linecolor rgb "brown" title "omega"
+EOG
+    
+    if [ -f "$RUN_DIR/residuals_geom$GEOM_NUM.png" ]; then
+        echo "  ✅ Created $RUN_DIR/residuals_geom$GEOM_NUM.png"
+    else
+        echo "  ❌ Failed to create residuals plot"
+    fi
+else
+    echo "  ⚠️  Skipping residuals plot - no data extracted"
+fi
+
+# Generate force coefficients plot
+if [ $FORCE_COEFF_LINES -gt 0 ]; then
+    echo "  Creating force coefficients plot..."
+    MAX_ITER=$(grep -v '^#' "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat" | tail -n 1 | awk '{print $1}')
+    
+    gnuplot << EOG 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1200,700
+set output '$RUN_DIR/force_coefficients_geom$GEOM_NUM.png'
+
+set title "Geometry $GEOM_NUM: Drag and Lift Coefficients vs Iteration" font 'Arial,14'
+set xlabel "Iteration" font 'Arial,12'
+set ylabel "Coefficient Value" font 'Arial,12'
+set grid
+set xrange [0:$MAX_ITER]
+set yrange [-0.3:0.6]
+set key top right
+
+# Plot columns: 1 (Iteration), 2 (Cd), 3 (Cl)
+plot "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat" using 1:2 with lines linewidth 3 linecolor rgb "blue" title "Cd (Drag Coefficient)", \\
+     "$RUN_DIR/force_coefficients_geom$GEOM_NUM.dat" using 1:3 with lines linewidth 3 linecolor rgb "red" title "Cl (Lift Coefficient)"
+EOG
+    
+    if [ -f "$RUN_DIR/force_coefficients_geom$GEOM_NUM.png" ]; then
+        echo "  ✅ Created $RUN_DIR/force_coefficients_geom$GEOM_NUM.png (X: 0-$MAX_ITER, Y: -0.3 to 0.6)"
+    else
+        echo "  ❌ Failed to create force coefficients plot"
+    fi
+else
+    echo "  ⚠️  Skipping force coefficients plot - no data extracted"
+fi
+
+# 4. Summary
+echo ""
+echo "========================================================================"
+echo "SUMMARY"
+echo "========================================================================"
+echo "📁 Updated files in $RUN_DIR/:"
+
+ls -la "$RUN_DIR"/*.dat "$RUN_DIR"/*.png 2>/dev/null | while read line; do
+    echo "  $line"
+done
+
+echo ""
+if [ $RESIDUAL_LINES -gt 0 ] && [ $FORCE_COEFF_LINES -gt 0 ]; then
+    echo "🎉 SUCCESS: Both residuals and force coefficients extracted and plotted!"
+    echo ""
+    echo "Next steps:"
+    echo "1. Check the plots: ls -la $RUN_DIR/*.png"
+    echo "2. Update your postprocessing script with the fixed AWK patterns"
+    echo "3. Re-run all geometries if desired"
+elif [ $FORCE_COEFF_LINES -gt 0 ]; then
+    echo "✅ PARTIAL SUCCESS: Force coefficients working, residuals need adjustment"
+elif [ $RESIDUAL_LINES -gt 0 ]; then
+    echo "✅ PARTIAL SUCCESS: Residuals working, force coefficients need adjustment"
+else
+    echo "❌ Data extraction still failing - need to check log format more carefully"
+fi
+
+echo "========================================================================"

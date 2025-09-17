@@ -1,0 +1,348 @@
+#!/bin/bash
+cd ${0%/*} || exit 1
+
+echo "========================================================================"
+echo "Ahmed Body Patch Diagnostic Script"
+echo "========================================================================"
+
+# Find the actual latest time
+ACTUAL_LATEST_TIME=$(find processor0/ -maxdepth 1 -type d -name "[0-9]*" | sed 's|processor0/||' | sort -n | tail -1)
+if [ -z "$ACTUAL_LATEST_TIME" ] || [ "$ACTUAL_LATEST_TIME" = "0" ]; then
+    ACTUAL_LATEST_TIME=$(find . -maxdepth 1 -type d -name "[0-9]*" -not -name "0.org" | sed 's|./||' | sort -n | tail -1)
+fi
+
+echo "Using time: $ACTUAL_LATEST_TIME"
+
+# Reconstruct if needed
+if [ ! -d "$ACTUAL_LATEST_TIME" ] && [ -d "processor0" ]; then
+    echo "Reconstructing time $ACTUAL_LATEST_TIME..."
+    reconstructPar -time $ACTUAL_LATEST_TIME > /dev/null 2>&1
+fi
+
+echo ""
+echo "1. Analyzing boundary file to find all patches..."
+echo "================================================================"
+
+if [ -f "constant/polyMesh/boundary" ]; then
+    echo "All patches in boundary file:"
+    echo "----------------------------"
+    
+    # Extract all patch information systematically
+    awk '
+    BEGIN { 
+        in_boundary = 0
+        patch_count = 0
+        current_patch = ""
+    }
+    /^[0-9]+$/ { 
+        in_boundary = 1
+        patch_count = $1
+        next 
+    }
+    in_boundary && /^[[:space:]]*[a-zA-Z][a-zA-Z0-9_-]*[[:space:]]*$/ { 
+        current_patch = $1
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", current_patch)
+        if (current_patch != "FoamFile" && current_patch != "version" && 
+            current_patch != "format" && current_patch != "arch" && 
+            current_patch != "class" && current_patch != "location" && 
+            current_patch != "object" && current_patch != "inGroups") {
+            print current_patch
+        }
+    }' constant/polyMesh/boundary | nl
+    
+    echo ""
+    echo "2. Detailed patch analysis..."
+    echo "================================================================"
+    
+    # Show patch details with types and face counts
+    awk '
+    BEGIN { 
+        in_boundary = 0
+        current_patch = ""
+        in_patch_def = 0
+        patch_type = ""
+        nFaces = ""
+    }
+    /^[0-9]+$/ { 
+        in_boundary = 1
+        next 
+    }
+    in_boundary && /^[[:space:]]*[a-zA-Z][a-zA-Z0-9_-]*[[:space:]]*$/ { 
+        if (current_patch != "" && patch_type != "" && nFaces != "") {
+            printf "%-20s %-15s %s faces\n", current_patch, patch_type, nFaces
+        }
+        current_patch = $1
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", current_patch)
+        if (current_patch == "FoamFile" || current_patch == "version" || 
+            current_patch == "format" || current_patch == "arch" || 
+            current_patch == "class" || current_patch == "location" || 
+            current_patch == "object" || current_patch == "inGroups") {
+            current_patch = ""
+        }
+        in_patch_def = 1
+        patch_type = ""
+        nFaces = ""
+        next
+    }
+    in_patch_def && /type/ {
+        gsub(/[[:space:]]*type[[:space:]]*/, "")
+        gsub(/[[:space:]]*;[[:space:]]*/, "")
+        patch_type = $0
+    }
+    in_patch_def && /nFaces/ {
+        gsub(/[[:space:]]*nFaces[[:space:]]*/, "")
+        gsub(/[[:space:]]*;[[:space:]]*/, "")
+        nFaces = $0
+    }
+    in_patch_def && /^[[:space:]]*}[[:space:]]*$/ {
+        if (current_patch != "" && patch_type != "" && nFaces != "") {
+            printf "%-20s %-15s %s faces\n", current_patch, patch_type, nFaces
+        }
+        in_patch_def = 0
+        current_patch = ""
+        patch_type = ""
+        nFaces = ""
+    }
+    END {
+        if (current_patch != "" && patch_type != "" && nFaces != "") {
+            printf "%-20s %-15s %s faces\n", current_patch, patch_type, nFaces
+        }
+    }' constant/polyMesh/boundary
+    
+else
+    echo "❌ Boundary file not found!"
+    exit 1
+fi
+
+echo ""
+echo "3. Looking for Ahmed body candidates..."
+echo "================================================================"
+
+# Find patches that might be the Ahmed body
+AHMED_CANDIDATES=$(awk '
+BEGIN { 
+    in_boundary = 0
+    current_patch = ""
+    patch_type = ""
+    nFaces = ""
+}
+/^[0-9]+$/ { 
+    in_boundary = 1
+    next 
+}
+in_boundary && /^[[:space:]]*[a-zA-Z][a-zA-Z0-9_-]*[[:space:]]*$/ { 
+    current_patch = $1
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", current_patch)
+    if (current_patch == "FoamFile" || current_patch == "version" || 
+        current_patch == "format" || current_patch == "arch" || 
+        current_patch == "class" || current_patch == "location" || 
+        current_patch == "object" || current_patch == "inGroups") {
+        current_patch = ""
+        next
+    }
+    patch_type = ""
+    nFaces = ""
+}
+/type.*wall/ && current_patch != "" {
+    patch_type = "wall"
+}
+/nFaces/ && current_patch != "" {
+    gsub(/[[:space:]]*nFaces[[:space:]]*/, "")
+    gsub(/[[:space:]]*;[[:space:]]*/, "")
+    nFaces = $0
+}
+/^[[:space:]]*}[[:space:]]*$/ && current_patch != "" && patch_type == "wall" && nFaces != "" {
+    if (nFaces > 1000) {  # Ahmed body should have many faces
+        print current_patch " " nFaces
+    }
+    current_patch = ""
+    patch_type = ""
+    nFaces = ""
+}' constant/polyMesh/boundary)
+
+echo "Wall patches with >1000 faces (likely Ahmed body candidates):"
+echo "$AHMED_CANDIDATES"
+
+echo ""
+echo "4. Testing boundary VTP generation for each candidate..."
+echo "================================================================"
+
+# Test each candidate patch
+GEOM_NUM=1
+TEST_DIR="test_boundary_vtps"
+mkdir -p $TEST_DIR
+
+echo "$AHMED_CANDIDATES" | while read patch_name face_count; do
+    if [ ! -z "$patch_name" ]; then
+        echo "Testing patch: $patch_name ($face_count faces)"
+        
+        # Create test boundary VTP config for this patch
+        cat > system/testBoundary_$patch_name << EOF
+/*--------------------------------*- C++ -*----------------------------------*\\
+| =========                 |                                                 |
+| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\\\    /   O peration     | Version:  v2412                                 |
+|   \\\\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\\\/     M anipulation  |                                                 |
+\\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      testBoundary_$patch_name;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+testBoundary_$patch_name
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          (p U);
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        ${patch_name}_surface
+        {
+            type        patch;
+            patches     ($patch_name);
+            interpolate true;
+        }
+    );
+}
+
+// ************************************************************************* //
+EOF
+
+        # Run the test
+        postProcess -func testBoundary_$patch_name -time $ACTUAL_LATEST_TIME > log.test_$patch_name 2>&1
+        
+        if [ $? -eq 0 ]; then
+            # Find the generated VTP
+            TEST_VTP=$(find postProcessing -name "*.vtp" -path "*testBoundary_$patch_name*" | head -1)
+            if [ -f "$TEST_VTP" ]; then
+                cp "$TEST_VTP" "$TEST_DIR/${patch_name}_boundary.vtp"
+                file_size=$(ls -lh "$TEST_DIR/${patch_name}_boundary.vtp" | awk '{print $5}')
+                echo "  ✅ Created: $TEST_DIR/${patch_name}_boundary.vtp ($file_size)"
+            else
+                echo "  ❌ VTP file not found for $patch_name"
+            fi
+        else
+            echo "  ❌ Failed to generate VTP for $patch_name"
+        fi
+        
+        # Cleanup test config
+        rm -f system/testBoundary_$patch_name
+        rm -rf postProcessing/testBoundary_$patch_name
+    fi
+done
+
+echo ""
+echo "5. Testing multi-patch combination..."
+echo "================================================================"
+
+# Test combining multiple wall patches
+ALL_WALL_PATCHES=$(echo "$AHMED_CANDIDATES" | awk '{print $1}' | tr '\n' ' ')
+echo "All wall patch candidates: $ALL_WALL_PATCHES"
+
+if [ ! -z "$ALL_WALL_PATCHES" ]; then
+    echo "Testing combined patches..."
+    
+    cat > system/testBoundaryMulti << EOF
+/*--------------------------------*- C++ -*----------------------------------*\\
+| =========                 |                                                 |
+| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\\\    /   O peration     | Version:  v2412                                 |
+|   \\\\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\\\/     M anipulation  |                                                 |
+\\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      testBoundaryMulti;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+testBoundaryMulti
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          (p U);
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        ahmed_combined
+        {
+            type        patch;
+            patches     ($ALL_WALL_PATCHES);
+            interpolate true;
+        }
+    );
+}
+
+// ************************************************************************* //
+EOF
+
+    postProcess -func testBoundaryMulti -time $ACTUAL_LATEST_TIME > log.test_multi 2>&1
+    
+    if [ $? -eq 0 ]; then
+        TEST_VTP=$(find postProcessing -name "*.vtp" -path "*testBoundaryMulti*" | head -1)
+        if [ -f "$TEST_VTP" ]; then
+            cp "$TEST_VTP" "$TEST_DIR/ahmed_combined_boundary.vtp"
+            file_size=$(ls -lh "$TEST_DIR/ahmed_combined_boundary.vtp" | awk '{print $5}')
+            echo "  ✅ Created: $TEST_DIR/ahmed_combined_boundary.vtp ($file_size)"
+        fi
+    fi
+    
+    rm -f system/testBoundaryMulti
+    rm -rf postProcessing/testBoundaryMulti
+fi
+
+echo ""
+echo "========================================================================"
+echo "BOUNDARY PATCH ANALYSIS COMPLETE"
+echo "========================================================================"
+echo ""
+echo "📁 Test VTP files created in: $TEST_DIR/"
+echo "   Load these in ParaView to visually identify the correct Ahmed body surface:"
+echo ""
+
+if [ -d "$TEST_DIR" ]; then
+    ls -la "$TEST_DIR"/*.vtp 2>/dev/null | while read -r line; do
+        filename=$(echo $line | awk '{print $9}')
+        size=$(echo $line | awk '{print $5}')
+        echo "   📄 $(basename $filename) ($size)"
+    done
+fi
+
+echo ""
+echo "🔧 Next Steps:"
+echo "1. Load the VTP files in ParaView"
+echo "2. Identify which patch(es) represent the Ahmed body surface"
+echo "3. Update your postprocessing script with the correct patch name(s)"
+echo ""
+echo "💡 Common Ahmed body patch patterns:"
+echo "   - Single patch: 'ahmed', 'body', 'car', 'vehicle'"
+echo "   - Multiple patches: 'ahmed_front', 'ahmed_back', 'ahmed_sides'"
+echo "   - Grouped patches: All wall patches combined"
+echo ""
+echo "🎯 Once you identify the correct patch(es), I'll update the script!"
+echo "========================================================================"
+
+exit 0

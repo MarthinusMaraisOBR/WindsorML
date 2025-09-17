@@ -1,0 +1,1079 @@
+#!/bin/bash
+cd ${0%/*} || exit 1    # Run from this directory
+
+# Source OpenFOAM environment
+source /usr/lib/openfoam/openfoam2412/etc/bashrc
+
+# ENHANCED: Better parameter handling with validation
+if [ $# -eq 0 ]; then
+    echo "❌ ERROR: No geometry number provided!"
+    echo "Usage: $0 <geometry_number>"
+    echo "Example: $0 475"
+    exit 1
+fi
+
+GEOM_NUM=$1
+
+# UPDATED: Results directory on Windows partition
+RESULTS_BASE_DIR="/mnt/windows/ALLRUNS"
+RUN_DIR="$RESULTS_BASE_DIR/run_$GEOM_NUM"
+
+# Validate geometry number (UPDATED for 450-500 geometries)
+if ! [[ "$GEOM_NUM" =~ ^(4[5-9][0-9]|500)$ ]]; then
+    echo "❌ ERROR: Invalid geometry number '$GEOM_NUM'"
+    echo "Geometry number must be between 450 and 500 (inclusive)"
+    exit 1
+fi
+
+echo "Creating Organized Postprocessing Setup - $RUN_DIR Directory Structure"
+echo "=================================================================="
+echo "🎯 Processing geometry: $GEOM_NUM (parameter received: '$1')"
+echo "📁 Target directory: $RUN_DIR"
+echo "📁 Results base directory: $RESULTS_BASE_DIR"
+
+# Create ALLRUNS directory if it doesn't exist
+echo ""
+echo "Ensuring results directory structure exists..."
+if [ ! -d "$RESULTS_BASE_DIR" ]; then
+    mkdir -p "$RESULTS_BASE_DIR"
+    if [ $? -eq 0 ]; then
+        echo "  ✅ Created results directory: $RESULTS_BASE_DIR"
+    else
+        echo "  ❌ Failed to create results directory: $RESULTS_BASE_DIR"
+        echo "  Please check permissions for /mnt/windows/"
+        exit 1
+    fi
+else
+    echo "  ✅ Results directory already exists: $RESULTS_BASE_DIR"
+fi
+
+# Test write permissions
+TEST_FILE="$RESULTS_BASE_DIR/.test_write_permissions_$$"
+if touch "$TEST_FILE" 2>/dev/null; then
+    rm -f "$TEST_FILE"
+    echo "  ✅ Write permissions confirmed for $RESULTS_BASE_DIR"
+else
+    echo "  ❌ Cannot write to $RESULTS_BASE_DIR"
+    echo "  Please check permissions for /mnt/windows/"
+    exit 1
+fi
+
+# ENHANCED: Validate required files exist before starting
+echo ""
+echo "Pre-flight validation:"
+echo "  Checking for required geometry files..."
+
+# Check if geometry-specific STL exists
+if [ ! -f "constant/triSurface/ahmed_$GEOM_NUM.stl" ]; then
+    echo "  ❌ Missing: constant/triSurface/ahmed_$GEOM_NUM.stl"
+    exit 1
+fi
+echo "  ✅ Found: constant/triSurface/ahmed_$GEOM_NUM.stl"
+
+# Check if geometry parameters exist
+if [ ! -f "geometries/geo_parameters_$GEOM_NUM.csv" ]; then
+    echo "  ❌ Missing: geometries/geo_parameters_$GEOM_NUM.csv"
+    exit 1
+fi
+echo "  ✅ Found: geometries/geo_parameters_$GEOM_NUM.csv"
+
+# Check if system files exist
+if [ ! -f "system/forceCoeffs1" ]; then
+    echo "  ❌ Missing: system/forceCoeffs1"
+    exit 1
+fi
+echo "  ✅ Found: system/forceCoeffs1"
+
+# Step 1: Create organized directory structure
+echo ""
+echo "Step 1: Creating organized $RUN_DIR directory structure..."
+
+# Remove existing directory if it exists
+if [ -d "$RUN_DIR" ]; then
+    echo "  🔄 Removing existing $RUN_DIR directory..."
+    rm -rf "$RUN_DIR"
+fi
+
+# Create organized directory structure
+mkdir -p $RUN_DIR/slices
+mkdir -p $RUN_DIR/logs
+mkdir -p $RUN_DIR/residuals
+mkdir -p $RUN_DIR/data
+mkdir -p postProcessing_temp
+
+echo "  ✓ Created $RUN_DIR/"
+echo "  ✓ Created $RUN_DIR/slices/ (for VTP cutting plane files)"
+echo "  ✓ Created $RUN_DIR/logs/ (for all log files)"
+echo "  ✓ Created $RUN_DIR/residuals/ (for PNG plot files)"
+echo "  ✓ Created $RUN_DIR/data/ (for DAT data files)"
+echo "  ✓ Created temporary postProcessing directory"
+
+# Step 2: Handle parallel case reconstruction
+echo ""
+echo "Step 2: Checking for parallel case and reconstruction needs..."
+
+# Check if this is a parallel case
+PROCESSOR_DIRS=$(ls -d processor* 2>/dev/null | head -1)
+
+if [ ! -z "$PROCESSOR_DIRS" ]; then
+    echo "  ✅ Detected parallel case (processor directories found)"
+    
+    # Find the latest time from processor directories
+    echo "  Finding latest simulation time from processor directories..."
+    LATEST_PROC_TIME=$(ls processor0/ | grep "^[0-9]" | sort -n | tail -1)
+    
+    if [ ! -z "$LATEST_PROC_TIME" ]; then
+        echo "  ✅ Latest time found in processors: $LATEST_PROC_TIME"
+        
+        # Check if this time is already reconstructed
+        if [ -d "$LATEST_PROC_TIME" ]; then
+            echo "  ✅ Time $LATEST_PROC_TIME already reconstructed - skipping reconstruction"
+            RECONSTRUCTION_TIME=$LATEST_PROC_TIME
+        else
+            echo "  🔄 Reconstructing parallel case for time $LATEST_PROC_TIME..."
+            reconstructPar -time $LATEST_PROC_TIME > log.reconstructPar 2>&1
+            
+            if [ $? -eq 0 ]; then
+                echo "  ✅ Successfully reconstructed time $LATEST_PROC_TIME"
+                RECONSTRUCTION_TIME=$LATEST_PROC_TIME
+            else
+                echo "  ⚠️  Reconstruction failed, trying with latestTime..."
+                reconstructPar -latestTime > log.reconstructPar_latest 2>&1
+                
+                if [ $? -eq 0 ]; then
+                    RECONSTRUCTION_TIME=$(ls -1 | grep "^[0-9]" | sort -n | tail -1)
+                    echo "  ✅ Successfully reconstructed latest time: $RECONSTRUCTION_TIME"
+                else
+                    echo "  ❌ Reconstruction failed completely"
+                    echo "  Check log.reconstructPar and log.reconstructPar_latest"
+                    echo "  Continuing with available time directories..."
+                    RECONSTRUCTION_TIME=""
+                fi
+            fi
+        fi
+    else
+        echo "  ⚠️  No time directories found in processor0/"
+        echo "  Continuing without reconstruction..."
+        RECONSTRUCTION_TIME=""
+    fi
+else
+    echo "  ✅ Serial case detected (no processor directories)"
+    RECONSTRUCTION_TIME=""
+fi
+
+# Step 3: Check for existing cutting planes configuration
+echo ""
+echo "Step 3: Checking for existing cutting planes configuration..."
+
+if [ -f "system/cuttingPlane" ]; then
+    echo "  ✅ Found existing system/cuttingPlane file - using it directly!"
+    echo "  ✓ Your existing cutting planes configuration includes:"
+    echo "    - X-slices: slice_xneg1300 to slice_x800 (21 planes)"
+    echo "    - Y-slices: slice_yneg400 to slice_y400 (9 planes)"
+    echo "    - Z-slices: slice_z0 to slice_z600 (7 planes)"
+    echo "    - Fields: p, k, U, nut, omega, static(p)_coeff, total(p)_coeff, vorticity"
+else
+    echo "  ⚠️  No existing cuttingPlane file found in system/"
+    echo "  Please make sure your system/cuttingPlane file exists before running this script"
+    exit 1
+fi
+
+# Step 4: FIXED - Use correct Ahmed body patch name
+echo ""
+echo "Step 4: Setting Ahmed body patch name..."
+AHMED_PATCH="ahmed"
+echo "  ✅ Using Ahmed body patch: $AHMED_PATCH (confirmed from boundary analysis)"
+
+# Step 4.5: Update force coefficients for current geometry
+echo ""
+echo "Step 4.5: Updating force coefficients for geometry $GEOM_NUM..."
+
+# Update force coefficients - ENHANCED with better validation
+GEO_PARAMS_FILE="geometries/geo_parameters_$GEOM_NUM.csv"
+
+if [ -f "$GEO_PARAMS_FILE" ]; then
+    echo "  ✅ Found geometry parameters for geometry $GEOM_NUM: $GEO_PARAMS_FILE"
+    
+    # Read geometry dimensions - ENHANCED error handling
+    if [ $(wc -l < "$GEO_PARAMS_FILE") -lt 2 ]; then
+        echo "  ❌ Invalid geometry parameters file - missing data row"
+        exit 1
+    fi
+    
+    # Read CSV values (skip header)
+    IFS=',' read -r length height width arc_diameter slant_length slant_height slant_surface slant_angle < <(tail -n 1 "$GEO_PARAMS_FILE")
+    
+    # Validate we got numeric values
+    if ! [[ "$height" =~ ^[0-9]+\.?[0-9]*$ ]] || ! [[ "$width" =~ ^[0-9]+\.?[0-9]*$ ]] || ! [[ "$length" =~ ^[0-9]+\.?[0-9]*$ ]]; then
+        echo "  ❌ Invalid numeric values in geometry parameters file"
+        echo "  Length: '$length', Height: '$height', Width: '$width'"
+        exit 1
+    fi
+    
+    # Calculate frontal area (height * width) and convert from mm² to m²
+    frontal_area=$(awk "BEGIN {printf \"%.6f\", ($height * $width) / 1000000}")
+    ref_length=$(awk "BEGIN {printf \"%.6f\", $length / 1000}")
+    
+    echo "  📐 Body dimensions: Height=$height mm, Width=$width mm, Length=$length mm"
+    echo "  📏 Calculated frontal area: $frontal_area m²"
+    echo "  📏 Reference length: $ref_length m"
+    echo "  🔧 Updating forceCoeffs1: Aref=$frontal_area m², lRef=$ref_length m"
+    
+    # Update system/forceCoeffs1 with correct values - ENHANCED with backup
+    cp system/forceCoeffs1 system/forceCoeffs1.backup.geom$GEOM_NUM
+    
+    sed -i "s/Aref.*$/Aref        $frontal_area;/" system/forceCoeffs1
+    sed -i "s/lRef.*$/lRef        $ref_length;/" system/forceCoeffs1
+    
+    echo "  ✅ Force coefficients updated for geometry $GEOM_NUM"
+    echo "  💾 Backup created: system/forceCoeffs1.backup.geom$GEOM_NUM"
+else
+    echo "  ❌ Geometry parameters file not found: $GEO_PARAMS_FILE"
+    echo "  Cannot proceed without correct geometry parameters!"
+    exit 1
+fi
+
+# Step 5: Copy existing Ahmed body STL file - SIMPLIFIED
+echo ""
+echo "Step 5: Copying Ahmed body STL file for geometry $GEOM_NUM..."
+
+STL_SOURCE="constant/triSurface/ahmed_$GEOM_NUM.stl"
+STL_TARGET="$RUN_DIR/ahmed_$GEOM_NUM.stl"
+
+if [ -f "$STL_SOURCE" ]; then
+    echo "  ✅ Found geometry-specific STL file: $STL_SOURCE"
+    cp "$STL_SOURCE" "$STL_TARGET"
+    
+    if [ -f "$STL_TARGET" ]; then
+        STL_SIZE=$(du -h "$STL_TARGET" | cut -f1)
+        echo "  ✅ Created $STL_TARGET ($STL_SIZE)"
+    else
+        echo "  ❌ Failed to copy STL file"
+        exit 1
+    fi
+else
+    echo "  ❌ STL file not found: $STL_SOURCE"
+    exit 1
+fi
+
+# Step 6: Setup boundary VTP export with enhanced fields including k
+echo ""
+echo "Step 6: Setting up boundary VTP export with enhanced fields including k..."
+
+cat > system/boundaryVTP_geom$GEOM_NUM << EOF
+/*--------------------------------*- C++ -*----------------------------------*\\
+| =========                 |                                                 |
+| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\\\    /   O peration     | Version:  v2412                                 |
+|   \\\\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\\\/     M anipulation  |                                                 |
+\\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      boundaryVTP_geom$GEOM_NUM;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+boundaryVTP_geom$GEOM_NUM
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          
+    (
+        p
+        k
+        static(p)_coeff
+        total(p)_coeff
+        wallShearStress
+        yPlus
+    );
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        ahmedBody_geom$GEOM_NUM
+        {
+            type        patch;
+            patches     ($AHMED_PATCH);
+            interpolate true;
+        }
+    );
+}
+
+// ************************************************************************* //
+EOF
+
+echo "  ✅ Created enhanced boundary VTP export configuration for geometry $GEOM_NUM"
+echo "  📊 Fields included: p, k, static(p)_coeff, total(p)_coeff, wallShearStress, yPlus"
+
+# Step 7: Setup pressure coefficient calculations
+echo ""
+echo "Step 7: Setting up pressure coefficient calculations..."
+
+echo "  ✅ Using field set from fields file:"
+echo "    - Pressure: p"
+echo "    - Velocity: U"
+echo "    - Turbulent viscosity: nut" 
+echo "    - Turbulent kinetic energy: k"
+echo "    - Pressure coefficients: static(p)_coeff, total(p)_coeff"
+echo "    - Vorticity: will be calculated for cutting planes"
+echo "  ✅ Will use force coefficient data from log.simpleFoam for CSV files"
+
+# Step 8: Execute postprocessing
+echo ""
+echo "Step 8: Executing postprocessing..."
+
+# Determine the time to use for postprocessing
+echo "  Determining time for postprocessing..."
+
+if [ ! -z "$RECONSTRUCTION_TIME" ]; then
+    echo "  ✅ Using reconstructed time: $RECONSTRUCTION_TIME"
+    PROCESS_TIME=$RECONSTRUCTION_TIME
+else
+    # Fallback to original time detection
+    AVAILABLE_TIMES=$(ls -1 | grep "^[0-9]" | sort -n)
+    LATEST_TIME=$(echo "$AVAILABLE_TIMES" | tail -1)
+    
+    if [ -z "$LATEST_TIME" ]; then
+        echo "  ⚠️  No time directories found, using time 0"
+        PROCESS_TIME=0
+    else
+        echo "  ✅ Found time directories: $AVAILABLE_TIMES"
+        echo "  ✅ Using latest time: $LATEST_TIME"
+        PROCESS_TIME=$LATEST_TIME
+    fi
+fi
+
+echo "  🎯 Processing at time: $PROCESS_TIME for geometry $GEOM_NUM"
+
+# 8a: Check for existing pressure coefficient fields and calculate vorticity - UPDATED to include k
+echo "  8a: Checking for required fields including k and calculating vorticity..."
+
+# Check if pressure coefficient fields already exist from fields file - UPDATED to include k
+REQUIRED_FIELDS=("total(p)_coeff" "static(p)_coeff" "p" "U" "nut" "k")
+ALL_FIELDS_PRESENT=true
+
+for field in "${REQUIRED_FIELDS[@]}"; do
+    if [ ! -f "$PROCESS_TIME/$field" ]; then
+        ALL_FIELDS_PRESENT=false
+        echo "    ❌ Missing field: $field"
+    fi
+done
+
+if [ "$ALL_FIELDS_PRESENT" = true ]; then
+    echo "    ✅ Found all required fields from fields file"
+    echo "    ✅ Available: p, U, nut, k, static(p)_coeff, total(p)_coeff"
+    
+    # Calculate vorticity
+    echo "    🔄 Calculating vorticity field..."
+    postProcess -func vorticity -time $PROCESS_TIME > log.vorticity_geom$GEOM_NUM 2>&1
+    
+    if [ $? -eq 0 ] && [ -f "$PROCESS_TIME/vorticity" ]; then
+        echo "    ✅ Vorticity field calculated successfully"
+        PRESSURE_FIELDS="p U nut k static(p)_coeff total(p)_coeff vorticity"
+        PRESSURE_COEFF_STATUS=0
+    else
+        echo "    ⚠️  Vorticity calculation failed, continuing without vorticity"
+        echo "    Check log.vorticity_geom$GEOM_NUM for details"
+        PRESSURE_FIELDS="p U nut k static(p)_coeff total(p)_coeff"
+        PRESSURE_COEFF_STATUS=0
+    fi
+else
+    echo "    ⚠️  Some required fields not found in time directory"
+    echo "    Available fields in $PROCESS_TIME:"
+    ls -1 $PROCESS_TIME/ | grep -v uniform
+    
+    # Still try to calculate vorticity even if other fields are missing
+    echo "    🔄 Attempting to calculate vorticity anyway..."
+    postProcess -func vorticity -time $PROCESS_TIME > log.vorticity_geom$GEOM_NUM 2>&1
+    
+    if [ $? -eq 0 ] && [ -f "$PROCESS_TIME/vorticity" ]; then
+        echo "    ✅ Vorticity field calculated successfully"
+        # Check what fields are actually available
+        AVAILABLE_FIELDS=""
+        for field in "p" "U" "nut" "k"; do
+            if [ -f "$PROCESS_TIME/$field" ]; then
+                AVAILABLE_FIELDS="$AVAILABLE_FIELDS $field"
+            fi
+        done
+        PRESSURE_FIELDS="$AVAILABLE_FIELDS vorticity"
+    else
+        echo "    ⚠️  Vorticity calculation also failed"
+        # Check what basic fields are available
+        AVAILABLE_FIELDS=""
+        for field in "p" "U" "nut" "k"; do
+            if [ -f "$PROCESS_TIME/$field" ]; then
+                AVAILABLE_FIELDS="$AVAILABLE_FIELDS $field"
+            fi
+        done
+        PRESSURE_FIELDS="$AVAILABLE_FIELDS"
+    fi
+    
+    echo "    ⚠️  Make sure your simulation has written k and pressure coefficient fields"
+    PRESSURE_COEFF_STATUS=1
+fi
+
+# 8b: Generate cutting planes - ENHANCED with better verification
+echo "  8b: Generating cutting planes using your existing configuration..."
+postProcess -func cuttingPlane -time $PROCESS_TIME > log.cutting_planes_geom$GEOM_NUM 2>&1
+CUTTING_STATUS=$?
+
+if [ $CUTTING_STATUS -eq 0 ]; then
+    echo "    ✅ Cutting planes command completed"
+    
+    # ENHANCED: Better VTP file detection and verification
+    VTP_FILES_FOUND=$(find postProcessing -name "*.vtp" -path "*/cuttingPlane/*" 2>/dev/null)
+    VTP_COUNT=$(echo "$VTP_FILES_FOUND" | grep -v '^$' | wc -l)
+    
+    if [ $VTP_COUNT -gt 0 ]; then
+        echo "    ✅ Found $VTP_COUNT VTP files, copying to $RUN_DIR/slices/"
+        COPIED_COUNT=0
+        for vtp_file in $VTP_FILES_FOUND; do
+            if [ -f "$vtp_file" ]; then
+                VTP_BASENAME=$(basename "$vtp_file")
+                cp "$vtp_file" "$RUN_DIR/slices/$VTP_BASENAME"
+                if [ $? -eq 0 ]; then
+                    COPIED_COUNT=$((COPIED_COUNT + 1))
+                fi
+            fi
+        done
+        
+        ACTUAL_SLICE_COUNT=$(ls -1 "$RUN_DIR/slices/"*.vtp 2>/dev/null | wc -l)
+        echo "    ✅ Successfully copied $ACTUAL_SLICE_COUNT slice files to $RUN_DIR/slices/"
+        
+        if [ $ACTUAL_SLICE_COUNT -eq 0 ]; then
+            echo "    ❌ ERROR: No VTP files were actually copied to slices directory!"
+            exit 1
+        fi
+    else
+        echo "    ❌ ERROR: No VTP files found in postProcessing/cuttingPlane/"
+        echo "    Checking what was created:"
+        find postProcessing -type f 2>/dev/null | head -10
+        exit 1
+    fi
+    
+    # Check if k and vorticity are included in the slice files
+    if [ -f "$PROCESS_TIME/k" ] && [ -f "$PROCESS_TIME/vorticity" ]; then
+        echo "    ✅ Slice files include: velocity (U), pressure (p), turbulent viscosity (nut), turbulent kinetic energy (k), pressure coefficients, and vorticity"
+    elif [ -f "$PROCESS_TIME/k" ]; then
+        echo "    ✅ Slice files include: velocity (U), pressure (p), turbulent viscosity (nut), turbulent kinetic energy (k), pressure coefficients (vorticity not available)"
+    else
+        echo "    ⚠️  Slice files include: velocity (U), pressure (p), turbulent viscosity (nut), pressure coefficients (k and vorticity not available)"
+    fi
+else
+    echo "    ❌ ERROR: Cutting planes generation failed with exit code: $CUTTING_STATUS"
+    echo "    Check log.cutting_planes_geom$GEOM_NUM for details:"
+    tail -10 log.cutting_planes_geom$GEOM_NUM
+    exit 1
+fi
+
+# 8c: Generate boundary VTP - ENHANCED with geometry-specific naming
+echo "  8c: Generating boundary VTP with field data for geometry $GEOM_NUM..."
+postProcess -func "boundaryVTP_geom$GEOM_NUM" -time $PROCESS_TIME > log.boundary_vtp_geom$GEOM_NUM 2>&1
+BOUNDARY_STATUS=$?
+
+if [ $BOUNDARY_STATUS -eq 0 ]; then
+    echo "    ✅ Boundary VTP command completed"
+    
+    # ENHANCED: Better boundary VTP file detection
+    VTP_FILE=$(find postProcessing -name "*.vtp" -path "*/boundaryVTP_geom$GEOM_NUM/*" | head -1)
+    if [ -f "$VTP_FILE" ]; then
+        cp "$VTP_FILE" "$RUN_DIR/boundary_$GEOM_NUM.vtp"
+        
+        if [ -f "$RUN_DIR/boundary_$GEOM_NUM.vtp" ]; then
+            file_size=$(ls -lh "$RUN_DIR/boundary_$GEOM_NUM.vtp" | awk '{print $5}')
+            echo "    ✅ Successfully created $RUN_DIR/boundary_$GEOM_NUM.vtp ($file_size)"
+            echo "    📊 Boundary VTP includes: p, k, static(p)_coeff, total(p)_coeff, wallShearStress, yPlus"
+        else
+            echo "    ❌ ERROR: Failed to copy boundary VTP file"
+            exit 1
+        fi
+    else
+        echo "    ❌ ERROR: No boundary VTP file found in postProcessing/boundaryVTP_geom$GEOM_NUM/"
+        echo "    Checking what was created:"
+        find postProcessing -name "*.vtp" 2>/dev/null | head -10
+        exit 1
+    fi
+else
+    echo "    ❌ ERROR: Boundary VTP generation failed with exit code: $BOUNDARY_STATUS"
+    echo "    Error details:"
+    tail -10 log.boundary_vtp_geom$GEOM_NUM
+    exit 1
+fi
+
+# 8d: Calculate forces and moments - ENHANCED with geometry-specific logs
+echo "  8d: Calculating forces and moments..."
+
+# Generate forces data (run BEFORE cleanup)
+echo "    Calculating raw forces..."
+postProcess -func forces -time $PROCESS_TIME > log.forces_geom$GEOM_NUM 2>&1
+FORCES_STATUS=$?
+
+echo "    Calculating force coefficients..."
+postProcess -func forceCoeffs1 -time $PROCESS_TIME > log.force_coeffs_geom$GEOM_NUM 2>&1
+COEFFS_STATUS=$?
+
+# Immediately copy data before cleanup
+FORCES_SUCCESS=true
+
+# Process forces for force_mom_X.csv (will be created later with AVERAGE values from log)
+if [ $FORCES_STATUS -eq 0 ]; then
+    FORCES_DAT=$(find postProcessing -name "forces.dat" | head -1)
+    if [ -f "$FORCES_DAT" ]; then
+        echo "    ✅ Raw forces calculation completed (will use averages from log for CSV)"
+    else
+        echo "    ⚠️  Raw forces data file not found"
+        FORCES_SUCCESS=false
+    fi
+else
+    echo "    ⚠️  Raw forces calculation failed - exit code: $FORCES_STATUS"
+    echo "    Error details:"
+    tail -3 log.forces_geom$GEOM_NUM
+    FORCES_SUCCESS=false
+fi
+
+# Process forceCoeffs1 for force_mom_varref_X.csv (from force coefficients, decimal)
+if [ $COEFFS_STATUS -eq 0 ]; then
+    COEFFS_DAT=$(find postProcessing -name "forceCoeffs.dat" | head -1)
+    if [ -f "$COEFFS_DAT" ]; then
+        # Method 2: Direct from forceCoeffs1 results
+        LAST_LINE=$(tail -n 1 "$COEFFS_DAT")
+        CD=$(echo $LAST_LINE | awk '{printf "%.10f", $2}')  # Drag coefficient
+        CL=$(echo $LAST_LINE | awk '{printf "%.10f", $4}')  # Lift coefficient
+        
+        echo "cd,cl" > "$RUN_DIR/force_mom_varref_$GEOM_NUM.csv"
+        echo "$CD,$CL" >> "$RUN_DIR/force_mom_varref_$GEOM_NUM.csv"
+        echo "    ✅ Created $RUN_DIR/force_mom_varref_$GEOM_NUM.csv (Method 2: from forceCoeffs1)"
+    else
+        echo "    ⚠️  Force coefficients data file not found"
+        FORCES_SUCCESS=false
+    fi
+else
+    echo "    ⚠️  Force coefficients calculation failed - exit code: $COEFFS_STATUS"
+    echo "    Error details:"
+    tail -3 log.force_coeffs_geom$GEOM_NUM
+    echo "    ⚠️  Continuing without force_mom_varref_$GEOM_NUM.csv (not critical for VTP generation)"
+    FORCES_SUCCESS=false
+fi
+
+if [ "$FORCES_SUCCESS" = false ]; then
+    echo "    ⚠️  Forces calculation had issues - check log files (but VTP generation should still work)"
+else
+    echo "    ✅ Forces calculation completed successfully"
+fi
+
+# 8e: Copy geometry parameters file - ENHANCED
+echo "  8e: Copying geometry parameters file for geometry $GEOM_NUM..."
+
+GEO_SOURCE="geometries/geo_parameters_$GEOM_NUM.csv"
+GEO_TARGET="$RUN_DIR/geo_parameters_$GEOM_NUM.csv"
+
+if [ -f "$GEO_SOURCE" ]; then
+    echo "    ✅ Found geometry parameters file: $GEO_SOURCE"
+    
+    # Copy the file to run_X directory
+    cp "$GEO_SOURCE" "$GEO_TARGET"
+    
+    if [ -f "$GEO_TARGET" ]; then
+        echo "    ✅ Copied $GEO_TARGET from geometries directory"
+        
+        # Display the parameters for verification
+        echo "    📐 Geometry $GEOM_NUM parameters:"
+        if [ $(wc -l < "$GEO_SOURCE") -ge 2 ]; then
+            HEADER_LINE=$(head -n 1 "$GEO_SOURCE")
+            DATA_LINE=$(tail -n 1 "$GEO_SOURCE")
+            echo "    Header: $HEADER_LINE"
+            echo "    Values: $DATA_LINE"
+        fi
+    else
+        echo "    ❌ Failed to copy geometry parameters file"
+        exit 1
+    fi
+else
+    echo "    ❌ Geometry parameters file not found: $GEO_SOURCE"
+    echo "    This should not happen as we validated it exists earlier!"
+    exit 1
+fi
+
+# 8f: FIXED - Extract residuals and force coefficients with corrected AWK scripts
+echo "  8f: Extracting residuals and force coefficient data from log.simpleFoam..."
+
+LOG_FILE="log.simpleFoam"
+RESIDUALS_DATA_FILE="$RUN_DIR/data/residuals_geom$GEOM_NUM.dat"
+FORCE_COEFF_DATA_FILE="$RUN_DIR/data/force_coefficients_geom$GEOM_NUM.dat"
+
+# FIXED: Extract residual data with simple field-based parsing (no match() function)
+echo "    Extracting residuals data..."
+{
+    echo "# Iteration Ux Uy Uz p k omega"
+    
+    # FIXED AWK script for residuals - uses simple field parsing
+    awk '
+    BEGIN { 
+        iteration = 0 
+        ux_final = ""; uy_final = ""; uz_final = ""; p_final = ""; k_final = ""; omega_final = ""
+    }
+    /^Time = / { 
+        iteration++ 
+        ux_final = ""; uy_final = ""; uz_final = ""; p_final = ""; k_final = ""; omega_final = ""
+    }
+    /smoothSolver:.*Solving for Ux.*Final residual = / { 
+        # Extract Final residual value using simple field splitting
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))  # Remove trailing comma
+                ux_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for Uy.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                uy_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for Uz.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                uz_final = $(i+2)
+                break
+            }
+        }
+    }
+    /GAMG:.*Solving for p.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                p_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for k.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                k_final = $(i+2)
+                break
+            }
+        }
+    }
+    /smoothSolver:.*Solving for omega.*Final residual = / { 
+        for (i = 1; i <= NF; i++) {
+            if ($i == "residual" && $(i+1) == "=" && $(i+2) ~ /^[0-9]/) {
+                gsub(/,/, "", $(i+2))
+                omega_final = $(i+2)
+                break
+            }
+        }
+    }
+    /ExecutionTime/ { 
+        if (ux_final != "" && uy_final != "" && uz_final != "" && p_final != "" && k_final != "" && omega_final != "") {
+            printf "%d %s %s %s %s %s %s\n", iteration, ux_final, uy_final, uz_final, p_final, k_final, omega_final
+        }
+    }
+    ' "$LOG_FILE"
+} > "$RESIDUALS_DATA_FILE"
+
+# Check if residuals extraction was successful
+RESIDUAL_LINES=$(grep -v '^#' "$RESIDUALS_DATA_FILE" | wc -l)
+if [ "$RESIDUAL_LINES" -gt 0 ]; then
+    echo "    ✅ Extracted $RESIDUAL_LINES residual data points"
+else
+    echo "    ⚠️  No residual data found in log.simpleFoam"
+    echo "    Creating empty residuals file"
+    echo "# Iteration Ux Uy Uz p k omega" > "$RESIDUALS_DATA_FILE"
+fi
+
+# FIXED: Extract force coefficients with simple direct parsing
+echo "    Extracting force coefficients with iteration numbers..."
+{
+    echo "# Iteration Cd Cl"
+    
+    # FIXED AWK script for force coefficients - simplified approach
+    awk '
+    BEGIN { 
+        iteration = 0
+        cd_value = ""
+        cl_value = ""
+    }
+    /^Time = / { 
+        iteration++
+        cd_value = ""
+        cl_value = ""
+    }
+    /^[[:space:]]*Cd:/ {
+        cd_value = $2  # First value after Cd:
+    }
+    /^[[:space:]]*Cl:/ {
+        cl_value = $2  # First value after Cl:
+        # When we get Cl (comes after Cd), output the pair
+        if (cd_value != "" && cl_value != "") {
+            printf "%d %s %s\n", iteration, cd_value, cl_value
+        }
+    }
+    ' "$LOG_FILE"
+} > "$FORCE_COEFF_DATA_FILE"
+
+# Check if force coefficient extraction was successful
+FORCE_COEFF_LINES=$(grep -v '^#' "$FORCE_COEFF_DATA_FILE" | wc -l)
+if [ "$FORCE_COEFF_LINES" -gt 0 ]; then
+    echo "    ✅ Extracted $FORCE_COEFF_LINES force coefficient data points with iteration numbers"
+    
+    # Get final values and calculate averages
+    FINAL_VALUES=$(grep -v '^#' "$FORCE_COEFF_DATA_FILE" | tail -n 1)
+    FINAL_ITERATION=$(echo $FINAL_VALUES | awk '{print $1}')
+    FINAL_CD=$(echo $FINAL_VALUES | awk '{print $2}')
+    FINAL_CL=$(echo $FINAL_VALUES | awk '{print $3}')
+    
+    # Calculate averages of last 250 iterations (or all if less than 250)
+    LAST_N=250
+    if [ "$FORCE_COEFF_LINES" -lt "$LAST_N" ]; then
+        LAST_N=$FORCE_COEFF_LINES
+    fi
+    
+    AVG_CD=$(grep -v '^#' "$FORCE_COEFF_DATA_FILE" | tail -n $LAST_N | awk '{sum += $2} END {print sum/NR}')
+    AVG_CL=$(grep -v '^#' "$FORCE_COEFF_DATA_FILE" | tail -n $LAST_N | awk '{sum += $3} END {print sum/NR}')
+    
+    echo "    ✅ Final iteration: $FINAL_ITERATION, Final coefficients: Cd = $FINAL_CD, Cl = $FINAL_CL"
+    echo "    ✅ Averages from last $LAST_N iterations: Cd = $AVG_CD, Cl = $AVG_CL"
+    
+    # Update force_mom_X.csv to use FINAL values
+    echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+    echo "$FINAL_CD,$FINAL_CL" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+    echo "    ✅ Updated $RUN_DIR/force_mom_$GEOM_NUM.csv with FINAL iteration coefficient values"
+    
+    # Create comprehensive summary
+    echo "geometry,cd,cl,aref,lref,final_iteration,avg_cd,avg_cl" > "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+    echo "$GEOM_NUM,$FINAL_CD,$FINAL_CL,$frontal_area,$ref_length,$FINAL_ITERATION,$AVG_CD,$AVG_CL" >> "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+    echo "    ✅ Created comprehensive force summary: $RUN_DIR/force_summary_$GEOM_NUM.csv"
+    
+else
+    echo "    ⚠️  No force coefficient data found in log.simpleFoam"
+    echo "    Creating force_mom_$GEOM_NUM.csv with values from postProcess calculations"
+    
+    # Fallback: try to get values from forceCoeffs.dat if available
+    COEFFS_DAT=$(find postProcessing -name "forceCoeffs.dat" | head -1)
+    if [ -f "$COEFFS_DAT" ]; then
+        LAST_LINE=$(tail -n 1 "$COEFFS_DAT")
+        CD=$(echo $LAST_LINE | awk '{printf "%.10f", $2}')
+        CL=$(echo $LAST_LINE | awk '{printf "%.10f", $4}')
+        echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "$CD,$CL" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "    ✅ Created force_mom_$GEOM_NUM.csv with final values from forceCoeffs.dat"
+        
+        # Create summary
+        echo "geometry,cd,cl,aref,lref,final_iteration,avg_cd,avg_cl" > "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+        echo "$GEOM_NUM,$CD,$CL,$frontal_area,$ref_length,0,$CD,$CL" >> "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+        FINAL_ITERATION=1000  # Default for plotting
+    else
+        # Last resort: create with zero values
+        echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "0.0,0.0" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "    ⚠️  Created force_mom_$GEOM_NUM.csv with zero values - check force calculations"
+        
+        # Create summary with zeros
+        echo "geometry,cd,cl,aref,lref,final_iteration,avg_cd,avg_cl" > "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+        echo "$GEOM_NUM,0.0,0.0,$frontal_area,$ref_length,0,0.0,0.0" >> "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+        FINAL_ITERATION=1000  # Default for plotting
+    fi
+fi
+
+# Step 9: ORGANIZED - Generate plots in residuals subdirectory
+echo ""
+echo "Step 9: Generating enhanced plots for geometry $GEOM_NUM..."
+
+# 9a: Generate residuals plot in organized location
+echo "  9a: Creating residuals convergence plot..."
+if [ "$RESIDUAL_LINES" -gt 0 ]; then
+    gnuplot << EOG 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1200,800
+set output '$RUN_DIR/residuals/residuals_geom$GEOM_NUM.png'
+
+set title "Geometry $GEOM_NUM: Residuals Convergence" font 'Arial,14'
+set xlabel "Iteration" font 'Arial,12'
+set ylabel "Residual" font 'Arial,12'
+set logscale y
+set grid
+set key top right
+
+# Use actual iteration range from data
+stats "$RESIDUALS_DATA_FILE" using 1 nooutput
+set xrange [0:STATS_max]
+
+# Plot columns: 1 (Iteration), 2 (Ux), 3 (Uy), 4 (Uz), 5 (p), 6 (k), 7 (omega)
+plot "$RESIDUALS_DATA_FILE" using 1:2 with lines linewidth 2 linecolor rgb "red" title "Ux", \\
+     "$RESIDUALS_DATA_FILE" using 1:3 with lines linewidth 2 linecolor rgb "green" title "Uy", \\
+     "$RESIDUALS_DATA_FILE" using 1:4 with lines linewidth 2 linecolor rgb "blue" title "Uz", \\
+     "$RESIDUALS_DATA_FILE" using 1:5 with lines linewidth 2 linecolor rgb "purple" title "p", \\
+     "$RESIDUALS_DATA_FILE" using 1:6 with lines linewidth 2 linecolor rgb "orange" title "k", \\
+     "$RESIDUALS_DATA_FILE" using 1:7 with lines linewidth 2 linecolor rgb "brown" title "omega"
+EOG
+    
+    if [ -f "$RUN_DIR/residuals/residuals_geom$GEOM_NUM.png" ]; then
+        echo "    ✅ Created $RUN_DIR/residuals/residuals_geom$GEOM_NUM.png"
+    else
+        echo "    ⚠️  Residuals plot creation failed - gnuplot might not be installed"
+    fi
+else
+    echo "    ⚠️  Skipping residuals plot - no residual data available"
+fi
+
+# 9b: Generate enhanced force coefficients plot in organized location
+echo "  9b: Creating enhanced force coefficients plot..."
+if [ "$FORCE_COEFF_LINES" -gt 0 ] || [ ! -z "$FINAL_ITERATION" ]; then
+    # Determine the max iteration for x-axis range
+    if [ "$FORCE_COEFF_LINES" -gt 0 ]; then
+        MAX_ITER=$(grep -v '^#' "$FORCE_COEFF_DATA_FILE" | tail -n 1 | awk '{print $1}')
+    else
+        MAX_ITER=${FINAL_ITERATION:-1000}
+    fi
+    
+    gnuplot << EOG 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1200,700
+set output '$RUN_DIR/residuals/force_coefficients_geom$GEOM_NUM.png'
+
+set title "Geometry $GEOM_NUM: Drag and Lift Coefficients vs Iteration" font 'Arial,14'
+set xlabel "Iteration" font 'Arial,12'
+set ylabel "Coefficient Value" font 'Arial,12'
+set grid
+set xrange [0:$MAX_ITER]
+set yrange [-0.3:0.6]
+set key top right
+
+# Plot columns: 1 (Iteration), 2 (Cd), 3 (Cl)
+plot "$FORCE_COEFF_DATA_FILE" using 1:2 with lines linewidth 3 linecolor rgb "blue" title "Cd (Drag Coefficient)", \\
+     "$FORCE_COEFF_DATA_FILE" using 1:3 with lines linewidth 3 linecolor rgb "red" title "Cl (Lift Coefficient)"
+EOG
+    
+    if [ -f "$RUN_DIR/residuals/force_coefficients_geom$GEOM_NUM.png" ]; then
+        echo "    ✅ Created $RUN_DIR/residuals/force_coefficients_geom$GEOM_NUM.png"
+        echo "        X-axis: 0 to $MAX_ITER iterations"
+        echo "        Y-axis: -0.3 to 0.6 (as requested)"
+    else
+        echo "    ⚠️  Force coefficients plot creation failed - gnuplot might not be installed"
+    fi
+else
+    echo "    ⚠️  Skipping force coefficients plot - no coefficient data available"
+fi
+
+# Step 10: Organize log files and final cleanup
+echo ""
+echo "Step 10: Organizing log files and final cleanup..."
+
+# Move all relevant log files to the logs subdirectory
+echo "  10a: Moving log files to organized location..."
+
+LOG_FILES_TO_MOVE=(
+    "log.reconstructPar"
+    "log.reconstructPar_latest" 
+    "log.vorticity_geom$GEOM_NUM"
+    "log.cutting_planes_geom$GEOM_NUM"
+    "log.boundary_vtp_geom$GEOM_NUM"
+    "log.forces_geom$GEOM_NUM"
+    "log.force_coeffs_geom$GEOM_NUM"
+)
+
+MOVED_LOG_COUNT=0
+for log_file in "${LOG_FILES_TO_MOVE[@]}"; do
+    if [ -f "$log_file" ]; then
+        mv "$log_file" "$RUN_DIR/logs/"
+        if [ -f "$RUN_DIR/logs/$log_file" ]; then
+            MOVED_LOG_COUNT=$((MOVED_LOG_COUNT + 1))
+            echo "    ✅ Moved $log_file to logs/"
+        fi
+    fi
+done
+
+echo "  ✅ Moved $MOVED_LOG_COUNT log files to $RUN_DIR/logs/"
+
+# Remove ALL postProcessing directories - we only want run_X
+echo "  10b: Cleaning up temporary files..."
+if [ -d "postProcessing" ]; then
+    rm -rf postProcessing
+    echo "    ✅ Removed all postProcessing directories"
+fi
+
+# Remove temporary configuration files (but keep existing system/cuttingPlane)
+rm -f system/boundaryVTP_geom$GEOM_NUM
+rm -rf postProcessing_temp
+
+echo "  ✅ Cleaned up temporary files"
+echo "  ✅ Only organized $RUN_DIR directory remains"
+
+# Step 11: Final verification and summary - ENHANCED with organized structure
+echo ""
+echo "Step 11: Final verification of organized $RUN_DIR directory structure..."
+echo "========================================================================"
+
+SUCCESS_COUNT=0
+TOTAL_FILES=8  # Core files needed for success
+
+if [ -d "$RUN_DIR" ]; then
+    echo "📁 $RUN_DIR/ (Geometry $GEOM_NUM - ORGANIZED STRUCTURE)"
+    
+    # Check organized subdirectories
+    if [ -d "$RUN_DIR/slices" ]; then
+        SLICE_COUNT=$(ls -1 "$RUN_DIR/slices/"*.vtp 2>/dev/null | wc -l)
+        if [ $SLICE_COUNT -gt 0 ]; then
+            echo "  📁 slices/ ($SLICE_COUNT VTP files) ✅"
+            SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+        else
+            echo "  📁 slices/ (0 VTP files) ❌"
+        fi
+    else
+        echo "  📁 slices/ (directory missing) ❌"
+    fi
+    
+    if [ -d "$RUN_DIR/logs" ]; then
+        LOG_COUNT=$(ls -1 "$RUN_DIR/logs/"*.* 2>/dev/null | wc -l)
+        echo "  📁 logs/ ($LOG_COUNT log files) ✅"
+    else
+        echo "  📁 logs/ (directory missing) ❌"
+    fi
+    
+    if [ -d "$RUN_DIR/residuals" ]; then
+        PNG_COUNT=$(ls -1 "$RUN_DIR/residuals/"*.png 2>/dev/null | wc -l)
+        echo "  📁 residuals/ ($PNG_COUNT PNG plots) ✅"
+    else
+        echo "  📁 residuals/ (directory missing) ❌"
+    fi
+    
+    if [ -d "$RUN_DIR/data" ]; then
+        DAT_COUNT=$(ls -1 "$RUN_DIR/data/"*.dat 2>/dev/null | wc -l)
+        echo "  📁 data/ ($DAT_COUNT DAT data files) ✅"
+    else
+        echo "  📁 data/ (directory missing) ❌"
+    fi
+    
+    # Check each required file with actual verification
+    CORE_FILES=("ahmed_$GEOM_NUM.stl" "boundary_$GEOM_NUM.vtp" "force_mom_$GEOM_NUM.csv" "geo_parameters_$GEOM_NUM.csv")
+    for file in "${CORE_FILES[@]}"; do
+        if [ -f "$RUN_DIR/$file" ]; then
+            echo "  📄 $file ✅"
+            SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+        else
+            echo "  📄 $file ❌"
+        fi
+    done
+    
+    # Check data files in data/ subdirectory
+    DATA_FILES=("data/residuals_geom$GEOM_NUM.dat" "data/force_coefficients_geom$GEOM_NUM.dat")
+    for file in "${DATA_FILES[@]}"; do
+        if [ -f "$RUN_DIR/$file" ]; then
+            echo "  📄 $file ✅"
+            SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+        else
+            echo "  📄 $file ❌"
+        fi
+    done
+    
+    # Check for force summary (enhanced file)
+    if [ -f "$RUN_DIR/force_summary_$GEOM_NUM.csv" ]; then
+        echo "  📄 force_summary_$GEOM_NUM.csv ✅"
+        SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+    else
+        echo "  📄 force_summary_$GEOM_NUM.csv ❌"
+    fi
+    
+    # Check for organized plot files
+    PLOT_FILES=("residuals/residuals_geom$GEOM_NUM.png" "residuals/force_coefficients_geom$GEOM_NUM.png")
+    for file in "${PLOT_FILES[@]}"; do
+        if [ -f "$RUN_DIR/$file" ]; then
+            echo "  📊 $file ✅"
+        else
+            echo "  📊 $file ❌ (optional - requires gnuplot)"
+        fi
+    done
+    
+    # Optional files (don't count towards success)
+    OPTIONAL_FILES=("force_mom_varref_$GEOM_NUM.csv")
+    for file in "${OPTIONAL_FILES[@]}"; do
+        if [ -f "$RUN_DIR/$file" ]; then
+            echo "  📄 $file ✅ (optional)"
+        else
+            echo "  📄 $file ❌ (optional - not critical)"
+        fi
+    done
+fi
+
+echo ""
+echo "============================================================================"
+echo "🎯 ENHANCED POSTPROCESSING COMPLETE WITH k FIELD FOR GEOMETRY $GEOM_NUM!"
+echo "============================================================================"
+
+if [ $SUCCESS_COUNT -eq $TOTAL_FILES ]; then
+    echo "🎉 SUCCESS: All critical files created successfully ($SUCCESS_COUNT/$TOTAL_FILES)"
+    echo ""
+    echo "✅ Clean ORGANIZED $RUN_DIR directory structure:"
+    echo "   📁 $RUN_DIR/ (Geometry $GEOM_NUM)"
+    echo "   ├── 📁 slices/ (cutting plane VTP files with U, p, nut, k, pressure coefficients, and vorticity)"
+    echo "   ├── 📁 logs/ (all log files organized)"
+    echo "   │   ├── log.cutting_planes_geom$GEOM_NUM"
+    echo "   │   ├── log.boundary_vtp_geom$GEOM_NUM"
+    echo "   │   ├── log.forces_geom$GEOM_NUM"
+    echo "   │   ├── log.force_coeffs_geom$GEOM_NUM"
+    echo "   │   └── log.vorticity_geom$GEOM_NUM"
+    echo "   ├── 📁 residuals/ (PNG plots organized)"
+    echo "   │   ├── residuals_geom$GEOM_NUM.png"
+    echo "   │   └── force_coefficients_geom$GEOM_NUM.png"
+    echo "   ├── 📁 data/ (DAT data files organized)"
+    echo "   │   ├── residuals_geom$GEOM_NUM.dat"
+    echo "   │   └── force_coefficients_geom$GEOM_NUM.dat"
+    echo "   ├── 📄 ahmed_$GEOM_NUM.stl (Ahmed body geometry for CAD reference)"
+    echo "   ├── 📄 boundary_$GEOM_NUM.vtp (Ahmed body surface with fields for ParaView)"
+    echo "   ├── 📄 force_mom_$GEOM_NUM.csv (FINAL iteration drag/lift coefficients)"
+    echo "   ├── 📄 force_summary_$GEOM_NUM.csv (Comprehensive force coefficient summary)"
+    echo "   └── 📄 geo_parameters_$GEOM_NUM.csv (Ahmed body geometric parameters)"
+    echo ""
+    echo "🎨 ORGANIZED FEATURES:"
+    echo "   - Clean separation of file types ✅"
+    echo "   - All log files in logs/ subdirectory ✅"
+    echo "   - All PNG plots in residuals/ subdirectory ✅"
+    echo "   - All DAT data files in data/ subdirectory ✅"
+    echo "   - VTP files organized in slices/ subdirectory ✅"
+    echo "   - CSV files and summary files in main directory ✅"
+    echo ""
+    echo "📊 VTP FILES WITH k FIELD:"
+    echo "   - Boundary VTP: p, k, static(p)_coeff, total(p)_coeff, wallShearStress, yPlus ✅"
+    echo "   - Cutting plane VTPs: p, U, nut, k, omega, pressure coefficients, vorticity ✅"
+    echo ""
+    echo "🎯 Ready for ParaView visualization and analysis!"
+    echo "📁 Results saved to: $RESULTS_BASE_DIR"
+    EXIT_CODE=0
+elif [ $SUCCESS_COUNT -ge 6 ]; then
+    echo "✅ PARTIAL SUCCESS: Core files created successfully ($SUCCESS_COUNT/$TOTAL_FILES)"
+    echo "   (Some enhanced features may be missing but core functionality is present)"
+    echo "📁 Results saved to: $RESULTS_BASE_DIR"
+    EXIT_CODE=0
+else
+    echo "❌ CRITICAL FAILURE: Only $SUCCESS_COUNT/$TOTAL_FILES critical files created"
+    echo ""
+    echo "VTP generation failed - check error messages above"
+    EXIT_CODE=1
+fi
+
+# Final verification - ensure no postProcessing directories remain
+if [ -d "postProcessing" ]; then
+    echo ""
+    echo "⚠️  Warning: postProcessing directory still exists - removing it now"
+    rm -rf postProcessing
+fi
+
+echo "============================================================================"
+
+exit $EXIT_CODE

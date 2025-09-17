@@ -1,0 +1,252 @@
+#!/bin/bash
+# Debug script to test VTP generation for a single geometry
+
+cd ${0%/*} || exit 1
+
+echo "========================================================================"
+echo "VTP Generation Debug Script"
+echo "========================================================================"
+
+# Check if run directories exist and what's in them
+echo "1. Checking existing run directories..."
+for i in {1..5}; do
+    if [ -d "run_$i" ]; then
+        echo "📁 run_$i/ exists"
+        
+        # Check slices directory
+        if [ -d "run_$i/slices" ]; then
+            vtp_count=$(ls -1 run_$i/slices/*.vtp 2>/dev/null | wc -l)
+            echo "  ├── slices/: $vtp_count VTP files"
+            if [ $vtp_count -gt 0 ]; then
+                echo "  │   Sample files:"
+                ls run_$i/slices/*.vtp | head -3 | sed 's/^/  │   /'
+            fi
+        else
+            echo "  ├── slices/: NOT FOUND"
+        fi
+        
+        # Check boundary VTP
+        if [ -f "run_$i/boundary_$i.vtp" ]; then
+            size=$(ls -lh "run_$i/boundary_$i.vtp" | awk '{print $5}')
+            echo "  └── boundary_$i.vtp: EXISTS ($size)"
+        else
+            echo "  └── boundary_$i.vtp: NOT FOUND"
+        fi
+        echo ""
+    fi
+done
+
+# Check current case status
+echo "2. Checking current case status..."
+echo "Available time directories:"
+ls -1 | grep "^[0-9]" | sort -n || echo "  No time directories found"
+
+echo ""
+echo "Processor directories:"
+ls -d processor* 2>/dev/null || echo "  No processor directories found"
+
+if [ -d "processor0" ]; then
+    echo ""
+    echo "Latest time in processor0:"
+    ls processor0/ | grep "^[0-9]" | sort -n | tail -3
+fi
+
+echo ""
+echo "========================================================================"
+echo "3. Testing simple VTP generation manually..."
+echo "========================================================================"
+
+# Test if we can run a simple VTP generation
+if [ -d "1000" ]; then
+    echo "✅ Found time directory 1000"
+    
+    echo "Available fields in 1000/:"
+    ls -1 1000/ | grep -v uniform | sort
+    
+    echo ""
+    echo "Testing simple cutting plane generation..."
+    
+    # Create minimal test cutting plane
+    cat > system/testCuttingPlane << 'EOF'
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      testCuttingPlane;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+testCuttingPlane
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          (p U);
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        testPlane
+        {
+            type        cuttingPlane;
+            planeType   pointAndNormal;
+            point       (0 0 0);
+            normal      (1 0 0);
+            interpolate true;
+        }
+    );
+}
+// ************************************************************************* //
+EOF
+
+    echo "Created test cutting plane configuration"
+    
+    # Test the cutting plane generation
+    echo "Running test cutting plane..."
+    postProcess -func testCuttingPlane -time 1000 > log.test_cutting 2>&1
+    
+    if [ $? -eq 0 ]; then
+        echo "✅ Test cutting plane successful"
+        
+        # Check if VTP was created
+        TEST_VTP=$(find postProcessing -name "*.vtp" -path "*/testCuttingPlane/*" 2>/dev/null | head -1)
+        if [ -f "$TEST_VTP" ]; then
+            echo "✅ Test VTP file created: $TEST_VTP"
+            file_size=$(ls -lh "$TEST_VTP" | awk '{print $5}')
+            echo "   File size: $file_size"
+        else
+            echo "❌ Test VTP file not found"
+        fi
+    else
+        echo "❌ Test cutting plane failed"
+        echo "Error details:"
+        tail -5 log.test_cutting
+    fi
+    
+    # Clean up test
+    rm -f system/testCuttingPlane
+    rm -rf postProcessing/testCuttingPlane
+    
+else
+    echo "❌ No time directory 1000 found"
+    echo "Available directories:"
+    ls -1 | grep "^[0-9]" || echo "None"
+fi
+
+echo ""
+echo "========================================================================"
+echo "4. Checking system files..."
+echo "========================================================================"
+
+# Check critical system files
+echo "Checking system/cuttingPlane:"
+if [ -f "system/cuttingPlane" ]; then
+    echo "✅ system/cuttingPlane exists"
+    echo "Number of surfaces defined:"
+    grep -c "^[[:space:]]*slice_" system/cuttingPlane || echo "Could not count surfaces"
+else
+    echo "❌ system/cuttingPlane missing"
+fi
+
+echo ""
+echo "Checking system/forceCoeffs1:"
+if [ -f "system/forceCoeffs1" ]; then
+    echo "✅ system/forceCoeffs1 exists"
+    echo "Current Aref and lRef values:"
+    grep -E "(Aref|lRef)" system/forceCoeffs1
+else
+    echo "❌ system/forceCoeffs1 missing"
+fi
+
+echo ""
+echo "========================================================================"
+echo "5. Permission check..."
+echo "========================================================================"
+
+# Check permissions on system directory
+echo "System directory permissions:"
+ls -la system/ | head -5
+
+echo ""
+echo "File ownership check:"
+echo "Current user: $(whoami)"
+echo "System files owned by:"
+ls -la system/forceCoeffs1 system/snappyHexMeshDict 2>/dev/null | awk '{print $3 " " $4}'
+
+echo ""
+echo "========================================================================"
+echo "6. Quick fix test..."
+echo "========================================================================"
+
+echo "Testing if we can create files in current directory:"
+touch test_write_permission 2>/dev/null
+if [ -f "test_write_permission" ]; then
+    echo "✅ Can write to current directory"
+    rm test_write_permission
+else
+    echo "❌ Cannot write to current directory"
+fi
+
+echo ""
+echo "Testing if we can modify system files:"
+if [ -w "system/forceCoeffs1" ]; then
+    echo "✅ Can write to system/forceCoeffs1"
+else
+    echo "❌ Cannot write to system/forceCoeffs1"
+    echo "File permissions:"
+    ls -la system/forceCoeffs1
+fi
+
+echo ""
+echo "========================================================================"
+echo "SUMMARY AND RECOMMENDATIONS"
+echo "========================================================================"
+
+# Count actual VTP files found
+total_vtp=0
+for i in {1..5}; do
+    if [ -d "run_$i/slices" ]; then
+        count=$(ls -1 run_$i/slices/*.vtp 2>/dev/null | wc -l)
+        total_vtp=$((total_vtp + count))
+    fi
+done
+
+echo "📊 VTP Files Status:"
+echo "   Total VTP files found: $total_vtp"
+
+if [ $total_vtp -gt 0 ]; then
+    echo "   ✅ VTP files ARE being created successfully!"
+    echo ""
+    echo "🔧 Issues to fix:"
+    echo "   1. Force coefficient calculation (forceCoeffs1 function)"
+    echo "   2. File permission warnings (cosmetic, not critical)"
+    echo "   3. Time directory detection logic"
+    echo ""
+    echo "📝 Recommended actions:"
+    echo "   1. Check your system/forceCoeffs1 file configuration"
+    echo "   2. Run 'sudo chown -R $(whoami):$(whoami) system/' to fix permissions"
+    echo "   3. Your VTP files are working - focus on force coefficient issues"
+else
+    echo "   ❌ No VTP files found"
+    echo ""
+    echo "🔧 Debug steps needed:"
+    echo "   1. Check if time directory 1000 exists and has fields"
+    echo "   2. Verify postProcess command works manually"
+    echo "   3. Check system/cuttingPlane file syntax"
+fi
+
+echo ""
+echo "========================================================================"

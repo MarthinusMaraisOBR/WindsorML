@@ -1,0 +1,384 @@
+#!/bin/bash
+cd ${0%/*} || exit 1
+
+echo "========================================================================"
+echo "COMPREHENSIVE VTP DIAGNOSTIC SCRIPT"
+echo "========================================================================"
+echo "This script will investigate why VTP files aren't being created"
+echo ""
+
+# Get the actual latest time
+ACTUAL_LATEST_TIME=$(find processor0/ -maxdepth 1 -type d -name "[0-9]*" | sed 's|processor0/||' | sort -n | tail -1)
+if [ -z "$ACTUAL_LATEST_TIME" ] || [ "$ACTUAL_LATEST_TIME" = "0" ]; then
+    ACTUAL_LATEST_TIME=$(find . -maxdepth 1 -type d -name "[0-9]*" -not -name "0.org" | sed 's|./||' | sort -n | tail -1)
+fi
+
+echo "Using time: $ACTUAL_LATEST_TIME"
+echo ""
+
+# Test 1: Basic file system verification
+echo "TEST 1: Basic file system verification"
+echo "======================================"
+
+echo "Current directory: $(pwd)"
+echo "User: $(whoami)"
+echo "Can create files here:"
+touch test_create_file 2>/dev/null
+if [ -f "test_create_file" ]; then
+    echo "  ✅ YES - can create files"
+    rm test_create_file
+else
+    echo "  ❌ NO - cannot create files!"
+    exit 1
+fi
+
+echo "Can create directories:"
+mkdir test_create_dir 2>/dev/null
+if [ -d "test_create_dir" ]; then
+    echo "  ✅ YES - can create directories"
+    rmdir test_create_dir
+else
+    echo "  ❌ NO - cannot create directories!"
+    exit 1
+fi
+
+# Test 2: Reconstruction verification
+echo ""
+echo "TEST 2: Reconstruction verification"
+echo "==================================="
+
+if [ ! -d "$ACTUAL_LATEST_TIME" ] && [ -d "processor0" ]; then
+    echo "Reconstructing time $ACTUAL_LATEST_TIME..."
+    reconstructPar -time $ACTUAL_LATEST_TIME > log.test_reconstruct 2>&1
+    
+    if [ $? -eq 0 ]; then
+        echo "  ✅ Reconstruction command succeeded"
+    else
+        echo "  ❌ Reconstruction command failed"
+        echo "  Error details:"
+        tail -5 log.test_reconstruct
+        exit 1
+    fi
+fi
+
+if [ -d "$ACTUAL_LATEST_TIME" ]; then
+    echo "  ✅ Time directory $ACTUAL_LATEST_TIME exists"
+    echo "  Fields in time directory:"
+    ls -la "$ACTUAL_LATEST_TIME/" | grep -v uniform | head -10
+else
+    echo "  ❌ Time directory $ACTUAL_LATEST_TIME does not exist"
+    exit 1
+fi
+
+# Test 3: PostProcess command availability
+echo ""
+echo "TEST 3: PostProcess command availability"
+echo "======================================="
+
+which postProcess > /dev/null 2>&1
+if [ $? -eq 0 ]; then
+    echo "  ✅ postProcess command found: $(which postProcess)"
+else
+    echo "  ❌ postProcess command not found!"
+    exit 1
+fi
+
+# Test 4: Minimal cutting plane test
+echo ""
+echo "TEST 4: Minimal cutting plane test"
+echo "=================================="
+
+# Clean any existing postProcessing
+rm -rf postProcessing test_output
+
+# Create minimal test directory
+mkdir -p test_output
+
+# Create the simplest possible cutting plane
+cat > system/testMinimalCutting << 'EOF'
+testMinimalCutting
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          (p U);
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        testPlane
+        {
+            type        cuttingPlane;
+            planeType   pointAndNormal;
+            point       (0 0 0);
+            normal      (1 0 0);
+            interpolate true;
+        }
+    );
+}
+EOF
+
+echo "Created minimal cutting plane config"
+echo "Running minimal cutting plane test..."
+
+# Monitor file creation during postProcess
+echo "  Files before postProcess:"
+find . -name "*.vtp" 2>/dev/null | wc -l
+
+postProcess -func testMinimalCutting -time $ACTUAL_LATEST_TIME > log.test_minimal_cutting 2>&1
+CUTTING_EXIT_CODE=$?
+
+echo "  postProcess exit code: $CUTTING_EXIT_CODE"
+echo "  Files after postProcess:"
+find . -name "*.vtp" 2>/dev/null | wc -l
+
+if [ $CUTTING_EXIT_CODE -eq 0 ]; then
+    echo "  ✅ postProcess command succeeded"
+else
+    echo "  ❌ postProcess command failed"
+    echo "  Error log:"
+    cat log.test_minimal_cutting
+    exit 1
+fi
+
+# Check what was actually created
+echo "  Checking what postProcess created:"
+if [ -d "postProcessing" ]; then
+    find postProcessing -type f | head -10
+    
+    # Look specifically for VTP files
+    VTP_FILES=$(find postProcessing -name "*.vtp" 2>/dev/null)
+    VTP_COUNT=$(echo "$VTP_FILES" | grep -v '^$' | wc -l)
+    echo "  VTP files found: $VTP_COUNT"
+    
+    if [ $VTP_COUNT -gt 0 ]; then
+        echo "  VTP files locations:"
+        echo "$VTP_FILES"
+        
+        # Test copying one VTP file
+        FIRST_VTP=$(echo "$VTP_FILES" | head -1)
+        echo "  Testing copy of: $FIRST_VTP"
+        
+        cp "$FIRST_VTP" test_output/test_copy.vtp 2>/dev/null
+        if [ -f "test_output/test_copy.vtp" ]; then
+            echo "  ✅ Successfully copied VTP file"
+            file_size=$(ls -lh "test_output/test_copy.vtp" | awk '{print $5}')
+            echo "  Copied file size: $file_size"
+        else
+            echo "  ❌ Failed to copy VTP file"
+        fi
+    else
+        echo "  ❌ No VTP files found in postProcessing"
+    fi
+else
+    echo "  ❌ No postProcessing directory created"
+fi
+
+# Clean up test
+rm -f system/testMinimalCutting
+rm -rf postProcessing
+
+# Test 5: Real-time monitoring of VTP creation
+echo ""
+echo "TEST 5: Real-time VTP creation monitoring"
+echo "========================================="
+
+echo "Creating run_test directory for monitoring..."
+mkdir -p run_test/slices
+
+# Monitor VTP creation step by step
+echo "Step 1: Files before cutting plane generation:"
+echo "  VTP files in entire directory: $(find . -name "*.vtp" 2>/dev/null | wc -l)"
+echo "  Files in run_test/slices: $(ls -1 run_test/slices/*.vtp 2>/dev/null | wc -l)"
+
+# Run your actual cutting plane generation
+echo "Step 2: Running actual cutting plane generation..."
+postProcess -func cuttingPlane -time $ACTUAL_LATEST_TIME > log.test_actual_cutting 2>&1
+ACTUAL_CUTTING_EXIT=$?
+
+echo "Step 3: Files after cutting plane generation:"
+echo "  postProcess exit code: $ACTUAL_CUTTING_EXIT"
+echo "  VTP files in entire directory: $(find . -name "*.vtp" 2>/dev/null | wc -l)"
+
+if [ -d "postProcessing" ]; then
+    echo "  postProcessing directory contents:"
+    find postProcessing -name "*.vtp" 2>/dev/null | head -5
+    
+    VTP_FILES_FOUND=$(find postProcessing -name "*.vtp" -path "*/cuttingPlane/*" 2>/dev/null)
+    VTP_COUNT=$(echo "$VTP_FILES_FOUND" | grep -v '^$' | wc -l)
+    echo "  VTP files found in cuttingPlane: $VTP_COUNT"
+    
+    if [ $VTP_COUNT -gt 0 ]; then
+        echo "Step 4: Testing copy process..."
+        COPIED_COUNT=0
+        
+        for vtp_file in $VTP_FILES_FOUND; do
+            if [ -f "$vtp_file" ]; then
+                echo "    Copying: $vtp_file"
+                cp "$vtp_file" run_test/slices/
+                if [ $? -eq 0 ]; then
+                    COPIED_COUNT=$((COPIED_COUNT + 1))
+                    echo "      ✅ Copy successful"
+                else
+                    echo "      ❌ Copy failed"
+                fi
+            else
+                echo "    ❌ File not found: $vtp_file"
+            fi
+        done
+        
+        echo "Step 5: Verification after copy:"
+        FINAL_COUNT=$(ls -1 run_test/slices/*.vtp 2>/dev/null | wc -l)
+        echo "  Files copied: $COPIED_COUNT"
+        echo "  Files in run_test/slices: $FINAL_COUNT"
+        
+        if [ $FINAL_COUNT -gt 0 ]; then
+            echo "  ✅ VTP files successfully copied!"
+            echo "  Sample files:"
+            ls -la run_test/slices/*.vtp | head -3
+        else
+            echo "  ❌ No VTP files in destination despite copy attempts"
+        fi
+    else
+        echo "  ❌ No VTP files found in postProcessing/cuttingPlane/"
+    fi
+else
+    echo "  ❌ No postProcessing directory created"
+fi
+
+# Test 6: Boundary VTP test
+echo ""
+echo "TEST 6: Boundary VTP test"
+echo "========================="
+
+# Create minimal boundary VTP config
+cat > system/testBoundaryMinimal << 'EOF'
+testBoundaryMinimal
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          (p U);
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        testAhmed
+        {
+            type        patch;
+            patches     (ahmed);
+            interpolate true;
+        }
+    );
+}
+EOF
+
+echo "Running boundary VTP test..."
+postProcess -func testBoundaryMinimal -time $ACTUAL_LATEST_TIME > log.test_boundary 2>&1
+BOUNDARY_EXIT=$?
+
+echo "  Boundary postProcess exit code: $BOUNDARY_EXIT"
+
+if [ $BOUNDARY_EXIT -eq 0 ]; then
+    BOUNDARY_VTP=$(find postProcessing -name "*.vtp" -path "*testBoundaryMinimal*" | head -1)
+    if [ -f "$BOUNDARY_VTP" ]; then
+        cp "$BOUNDARY_VTP" run_test/test_boundary.vtp 2>/dev/null
+        if [ -f "run_test/test_boundary.vtp" ]; then
+            boundary_size=$(ls -lh "run_test/test_boundary.vtp" | awk '{print $5}')
+            echo "  ✅ Boundary VTP created successfully ($boundary_size)"
+        else
+            echo "  ❌ Boundary VTP copy failed"
+        fi
+    else
+        echo "  ❌ Boundary VTP not found in postProcessing"
+    fi
+else
+    echo "  ❌ Boundary VTP generation failed"
+    echo "  Error log:"
+    tail -5 log.test_boundary
+fi
+
+# Clean up
+rm -f system/testBoundaryMinimal
+rm -rf postProcessing
+
+# Test 7: File persistence test
+echo ""
+echo "TEST 7: File persistence test"
+echo "============================="
+
+if [ -d "run_test" ]; then
+    echo "Final check of run_test directory:"
+    echo "  Directory exists: $([ -d "run_test" ] && echo "YES" || echo "NO")"
+    echo "  Slices directory: $([ -d "run_test/slices" ] && echo "YES" || echo "NO")"
+    if [ -d "run_test/slices" ]; then
+        slice_count=$(ls -1 run_test/slices/*.vtp 2>/dev/null | wc -l)
+        echo "  VTP files in slices: $slice_count"
+        if [ $slice_count -gt 0 ]; then
+            echo "  ✅ VTP files persist after all operations"
+            echo "  Sample file details:"
+            ls -la run_test/slices/*.vtp | head -3
+        else
+            echo "  ❌ No VTP files found in final check"
+        fi
+    fi
+    
+    if [ -f "run_test/test_boundary.vtp" ]; then
+        echo "  Boundary VTP: ✅ Exists"
+        echo "  Size: $(ls -lh run_test/test_boundary.vtp | awk '{print $5}')"
+    else
+        echo "  Boundary VTP: ❌ Missing"
+    fi
+fi
+
+echo ""
+echo "========================================================================"
+echo "DIAGNOSTIC SUMMARY"
+echo "========================================================================"
+
+# Count total VTP files created in this test
+TOTAL_VTP_CREATED=$(find run_test -name "*.vtp" 2>/dev/null | wc -l)
+
+if [ $TOTAL_VTP_CREATED -gt 0 ]; then
+    echo "🎉 SUCCESS: VTP generation is working!"
+    echo "   Total VTP files created: $TOTAL_VTP_CREATED"
+    echo "   The issue might be in your postprocessing script logic or cleanup"
+    echo ""
+    echo "📝 Files created in this test:"
+    find run_test -name "*.vtp" -exec ls -lh {} \;
+    echo ""
+    echo "🔧 Recommended action:"
+    echo "   The VTP generation works - there's likely an issue with file copying"
+    echo "   or cleanup in your postprocessing script. Check the copy commands."
+else
+    echo "❌ FAILURE: VTP generation is not working"
+    echo "   No VTP files were created in any test"
+    echo ""
+    echo "🔧 Possible issues:"
+    echo "   1. OpenFOAM installation problem"
+    echo "   2. Missing required fields in time directory"
+    echo "   3. System configuration issue"
+    echo "   4. Permissions problem"
+fi
+
+echo ""
+echo "📋 Log files created for further analysis:"
+echo "   - log.test_reconstruct"
+echo "   - log.test_minimal_cutting"
+echo "   - log.test_actual_cutting"
+echo "   - log.test_boundary"
+echo ""
+echo "🎯 Next steps based on results above..."
+echo "========================================================================"
+
+exit 0

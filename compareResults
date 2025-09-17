@@ -1,0 +1,238 @@
+#!/bin/bash
+# Script to compare and visualize results across multiple Ahmed body geometries
+
+cd ${0%/*} || exit 1    # Run from this directory
+
+echo "========================================================================"
+echo "OpenFOAM Multi-Geometry Results Comparison"
+echo "========================================================================"
+
+# Check which run directories exist
+echo "Checking for completed runs..."
+RUNS_FOUND=()
+for i in {1..5}; do
+    if [ -d "run_$i" ] && [ -f "run_$i/force_mom_$i.csv" ]; then
+        RUNS_FOUND+=($i)
+        echo "  ✅ Found run_$i with results"
+    else
+        echo "  ❌ Missing run_$i or incomplete results"
+    fi
+done
+
+if [ ${#RUNS_FOUND[@]} -eq 0 ]; then
+    echo ""
+    echo "ERROR: No completed runs found!"
+    echo "Please run ./runAllGeometries first"
+    exit 1
+fi
+
+echo ""
+echo "Found ${#RUNS_FOUND[@]} completed runs: ${RUNS_FOUND[@]}"
+
+# Create results directory
+mkdir -p comparison_results
+echo ""
+echo "Creating comparison results in: comparison_results/"
+
+# 1. Extract and compare force coefficients
+echo ""
+echo "1. Extracting force coefficients..."
+{
+    echo "# Geometry Cd Cl Cd_varref Cl_varref"
+    for i in "${RUNS_FOUND[@]}"; do
+        # Get values from force_mom files
+        if [ -f "run_$i/force_mom_$i.csv" ]; then
+            cd_cl=$(tail -1 "run_$i/force_mom_$i.csv" | tr -d ' ')
+            cd=$(echo $cd_cl | cut -d',' -f1)
+            cl=$(echo $cd_cl | cut -d',' -f2)
+        else
+            cd="N/A"
+            cl="N/A"
+        fi
+        
+        if [ -f "run_$i/force_mom_varref_$i.csv" ]; then
+            cd_cl_var=$(tail -1 "run_$i/force_mom_varref_$i.csv" | tr -d ' ')
+            cd_var=$(echo $cd_cl_var | cut -d',' -f1)
+            cl_var=$(echo $cd_cl_var | cut -d',' -f2)
+        else
+            cd_var="N/A"
+            cl_var="N/A"
+        fi
+        
+        echo "$i $cd $cl $cd_var $cl_var"
+    done
+} > comparison_results/force_coefficients.dat
+
+echo "  ✅ Created comparison_results/force_coefficients.dat"
+
+# 2. Extract geometry parameters for correlation
+echo ""
+echo "2. Extracting geometry parameters..."
+{
+    echo "# Geometry slant_angle[deg] body_length[mm] body_height[mm] body_width[mm] Cd Cl"
+    for i in "${RUNS_FOUND[@]}"; do
+        if [ -f "run_$i/geo_parameters_$i.csv" ]; then
+            # Extract key parameters
+            params=$(tail -1 "run_$i/geo_parameters_$i.csv")
+            length=$(echo $params | cut -d',' -f1)
+            height=$(echo $params | cut -d',' -f2)
+            width=$(echo $params | cut -d',' -f3)
+            slant_angle=$(echo $params | cut -d',' -f8)
+        else
+            length="N/A"
+            height="N/A"
+            width="N/A"
+            slant_angle="N/A"
+        fi
+        
+        # Get Cd and Cl
+        if [ -f "run_$i/force_mom_$i.csv" ]; then
+            cd_cl=$(tail -1 "run_$i/force_mom_$i.csv" | tr -d ' ')
+            cd=$(echo $cd_cl | cut -d',' -f1)
+            cl=$(echo $cd_cl | cut -d',' -f2)
+        else
+            cd="N/A"
+            cl="N/A"
+        fi
+        
+        echo "$i $slant_angle $length $height $width $cd $cl"
+    done
+} > comparison_results/geometry_vs_forces.dat
+
+echo "  ✅ Created comparison_results/geometry_vs_forces.dat"
+
+# 3. Create comparison plots using gnuplot
+echo ""
+echo "3. Creating comparison plots..."
+
+# Plot 1: Cd and Cl vs Geometry Number
+gnuplot << 'EOFPLOT' 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1200,800
+set output 'comparison_results/cd_cl_comparison.png'
+
+set multiplot layout 2,1 title "Force Coefficients Comparison Across Geometries" font 'Arial,16'
+
+# Cd subplot
+set xlabel "Geometry Number" font 'Arial,12'
+set ylabel "Drag Coefficient (Cd)" font 'Arial,12'
+set grid
+set style data linespoints
+set pointsize 1.5
+set key off
+
+plot 'comparison_results/force_coefficients.dat' using 1:2 with linespoints linewidth 2 pointtype 7 linecolor rgb "blue" title "Cd"
+
+# Cl subplot
+set ylabel "Lift Coefficient (Cl)" font 'Arial,12'
+plot 'comparison_results/force_coefficients.dat' using 1:3 with linespoints linewidth 2 pointtype 7 linecolor rgb "red" title "Cl"
+
+unset multiplot
+EOFPLOT
+
+if [ -f "comparison_results/cd_cl_comparison.png" ]; then
+    echo "  ✅ Created cd_cl_comparison.png"
+fi
+
+# Plot 2: Cd vs Slant Angle (if data available)
+gnuplot << 'EOFPLOT2' 2>/dev/null
+set terminal pngcairo enhanced color font 'Arial,12' size 1000,800
+set output 'comparison_results/cd_vs_slant_angle.png'
+
+set title "Drag Coefficient vs Slant Angle" font 'Arial,16'
+set xlabel "Slant Angle [degrees]" font 'Arial,12'
+set ylabel "Drag Coefficient (Cd)" font 'Arial,12'
+set grid
+set style data points
+set pointsize 2
+
+# Add labels for each point
+set label 1 "Geom 1" at graph 0.1,0.9
+set label 2 "Geom 2" at graph 0.1,0.85
+set label 3 "Geom 3" at graph 0.1,0.8
+set label 4 "Geom 4" at graph 0.1,0.75
+set label 5 "Geom 5" at graph 0.1,0.7
+
+plot 'comparison_results/geometry_vs_forces.dat' using 2:6 with points pointtype 7 pointsize 2 linecolor rgb "blue" notitle, \
+     '' using 2:6:1 with labels offset 0.5,0.5 notitle
+EOFPLOT2
+
+if [ -f "comparison_results/cd_vs_slant_angle.png" ]; then
+    echo "  ✅ Created cd_vs_slant_angle.png"
+fi
+
+# 4. Create summary report
+echo ""
+echo "4. Creating summary report..."
+
+{
+    echo "OpenFOAM Multi-Geometry Analysis Summary Report"
+    echo "=============================================="
+    echo "Generated: $(date)"
+    echo ""
+    echo "Simulation Configuration:"
+    echo "- Base geometry: Ahmed body"
+    echo "- Number of geometries: ${#RUNS_FOUND[@]}"
+    echo "- Solver: simpleFoam"
+    echo "- Parallel cores: 20"
+    echo ""
+    echo "Force Coefficients Summary:"
+    echo "--------------------------"
+    printf "%-10s %-15s %-15s\n" "Geometry" "Cd" "Cl"
+    
+    for i in "${RUNS_FOUND[@]}"; do
+        if [ -f "run_$i/force_mom_$i.csv" ]; then
+            cd_cl=$(tail -1 "run_$i/force_mom_$i.csv" | tr -d ' ')
+            cd=$(echo $cd_cl | cut -d',' -f1)
+            cl=$(echo $cd_cl | cut -d',' -f2)
+            printf "%-10s %-15s %-15s\n" "$i" "$cd" "$cl"
+        fi
+    done
+    
+    echo ""
+    echo "Geometry Parameters:"
+    echo "-------------------"
+    printf "%-10s %-20s %-15s %-15s %-15s\n" "Geometry" "Slant Angle [deg]" "Length [mm]" "Height [mm]" "Width [mm]"
+    
+    for i in "${RUNS_FOUND[@]}"; do
+        if [ -f "run_$i/geo_parameters_$i.csv" ]; then
+            params=$(tail -1 "run_$i/geo_parameters_$i.csv")
+            length=$(echo $params | cut -d',' -f1)
+            height=$(echo $params | cut -d',' -f2)
+            width=$(echo $params | cut -d',' -f3)
+            slant_angle=$(echo $params | cut -d',' -f8)
+            printf "%-10s %-20s %-15s %-15s %-15s\n" "$i" "$slant_angle" "$length" "$height" "$width"
+        fi
+    done
+    
+    echo ""
+    echo "Files Generated:"
+    echo "---------------"
+    echo "- Force coefficient comparison plot: comparison_results/cd_cl_comparison.png"
+    echo "- Cd vs slant angle plot: comparison_results/cd_vs_slant_angle.png"
+    echo "- Raw comparison data: comparison_results/force_coefficients.dat"
+    echo "- Geometry correlation data: comparison_results/geometry_vs_forces.dat"
+    
+} > comparison_results/summary_report.txt
+
+echo "  ✅ Created comparison_results/summary_report.txt"
+
+# 6. Final summary
+echo ""
+echo "========================================================================"
+echo "COMPARISON ANALYSIS COMPLETE"
+echo "========================================================================"
+echo ""
+echo "📁 Results saved in: comparison_results/"
+echo "  ├── 📊 cd_cl_comparison.png - Force coefficients across all geometries"
+echo "  ├── 📊 cd_vs_slant_angle.png - Drag vs slant angle correlation"
+echo "  ├── 📄 force_coefficients.dat - Raw force coefficient data"
+echo "  ├── 📄 geometry_vs_forces.dat - Geometry parameters with forces"
+echo "  └── 📄 summary_report.txt - Detailed analysis report"
+echo ""
+echo "Next steps:"
+echo "1. View plots in comparison_results/ directory"
+echo "2. Read summary_report.txt for detailed analysis"
+echo "3. Import data files into your preferred analysis tool"
+echo "========================================================================"
+
+exit 0

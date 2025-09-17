@@ -1,0 +1,400 @@
+#!/bin/bash
+cd ${0%/*} || exit 1    # Run from this directory
+
+# Source OpenFOAM environment
+source /usr/lib/openfoam/openfoam2412/etc/bashrc
+
+echo "Creating Organized Postprocessing Setup - run_1 Directory Structure"
+echo "=================================================================="
+
+# Get geometry number from command line or default to 1
+GEOM_NUM=${1:-1}
+RUN_DIR="run_$GEOM_NUM"
+
+echo "Processing geometry: $GEOM_NUM"
+echo "Output directory: $RUN_DIR"
+
+# Step 1: Create directory structure
+echo "Step 1: Creating $RUN_DIR directory structure..."
+mkdir -p $RUN_DIR/slices
+mkdir -p postProcessing_temp
+
+echo "  ✓ Created $RUN_DIR/"
+echo "  ✓ Created $RUN_DIR/slices/"
+echo "  ✓ Created temporary postProcessing directory"
+
+# Step 2: CRITICAL FIX - Find actual latest time
+echo ""
+echo "Step 2: Finding actual latest simulation time..."
+
+# Check processor directories first
+PROCESSOR_DIRS=$(ls -d processor* 2>/dev/null | head -1)
+ACTUAL_LATEST_TIME=""
+
+if [ ! -z "$PROCESSOR_DIRS" ]; then
+    echo "  ✅ Detected parallel case (processor directories found)"
+    
+    # Find the ACTUAL latest time from processor directories
+    LATEST_PROC_TIME=$(find processor0/ -maxdepth 1 -type d -name "[0-9]*" | sed 's|processor0/||' | sort -n | tail -1)
+    
+    if [ ! -z "$LATEST_PROC_TIME" ] && [ "$LATEST_PROC_TIME" != "0" ]; then
+        echo "  ✅ Latest time found in processors: $LATEST_PROC_TIME"
+        
+        # Check if this time is already reconstructed
+        if [ -d "$LATEST_PROC_TIME" ]; then
+            echo "  ✅ Time $LATEST_PROC_TIME already reconstructed"
+            ACTUAL_LATEST_TIME=$LATEST_PROC_TIME
+        else
+            echo "  🔄 Reconstructing parallel case for time $LATEST_PROC_TIME..."
+            reconstructPar -time $LATEST_PROC_TIME > log.reconstructPar 2>&1
+            
+            if [ $? -eq 0 ] && [ -d "$LATEST_PROC_TIME" ]; then
+                echo "  ✅ Successfully reconstructed time $LATEST_PROC_TIME"
+                ACTUAL_LATEST_TIME=$LATEST_PROC_TIME
+            else
+                echo "  ❌ Reconstruction failed for time $LATEST_PROC_TIME"
+                echo "  Trying latest available time reconstruction..."
+                reconstructPar -latestTime > log.reconstructPar_latest 2>&1
+                
+                if [ $? -eq 0 ]; then
+                    ACTUAL_LATEST_TIME=$(find . -maxdepth 1 -type d -name "[0-9]*" -not -name "0.org" | sed 's|./||' | sort -n | tail -1)
+                    echo "  ✅ Reconstructed latest available time: $ACTUAL_LATEST_TIME"
+                else
+                    echo "  ❌ All reconstruction attempts failed"
+                    exit 1
+                fi
+            fi
+        fi
+    else
+        echo "  ❌ No valid time directories found in processor directories"
+        exit 1
+    fi
+else
+    echo "  ✅ Serial case detected (no processor directories)"
+    ACTUAL_LATEST_TIME=$(find . -maxdepth 1 -type d -name "[0-9]*" -not -name "0.org" | sed 's|./||' | sort -n | tail -1)
+    if [ -z "$ACTUAL_LATEST_TIME" ]; then
+        echo "  ❌ No time directories found"
+        exit 1
+    fi
+    echo "  ✅ Latest time: $ACTUAL_LATEST_TIME"
+fi
+
+echo "  🎯 Using time: $ACTUAL_LATEST_TIME"
+
+# Step 3: Verify required fields exist
+echo ""
+echo "Step 3: Verifying required fields exist in time $ACTUAL_LATEST_TIME..."
+
+REQUIRED_FIELDS=("p" "U" "nut")
+FIELDS_OK=true
+
+for field in "${REQUIRED_FIELDS[@]}"; do
+    if [ ! -f "$ACTUAL_LATEST_TIME/$field" ]; then
+        echo "  ❌ Missing required field: $field"
+        FIELDS_OK=false
+    else
+        echo "  ✅ Found field: $field"
+    fi
+done
+
+# Check for pressure coefficient fields (might not exist)
+ENHANCED_FIELDS=("static(p)_coeff" "total(p)_coeff")
+PRESSURE_COEFFS_AVAILABLE=true
+
+for field in "${ENHANCED_FIELDS[@]}"; do
+    if [ ! -f "$ACTUAL_LATEST_TIME/$field" ]; then
+        echo "  ⚠️  Enhanced field not found: $field (will skip)"
+        PRESSURE_COEFFS_AVAILABLE=false
+    else
+        echo "  ✅ Found enhanced field: $field"
+    fi
+done
+
+if [ "$FIELDS_OK" = false ]; then
+    echo "  ❌ Missing required fields - cannot proceed"
+    echo "  Available fields in $ACTUAL_LATEST_TIME:"
+    ls -la "$ACTUAL_LATEST_TIME/"
+    exit 1
+fi
+
+# Step 4: Calculate vorticity if possible
+echo ""
+echo "Step 4: Calculating vorticity field..."
+postProcess -func vorticity -time $ACTUAL_LATEST_TIME > log.vorticity 2>&1
+
+if [ $? -eq 0 ] && [ -f "$ACTUAL_LATEST_TIME/vorticity" ]; then
+    echo "  ✅ Vorticity field calculated successfully"
+    VORTICITY_AVAILABLE=true
+else
+    echo "  ⚠️  Vorticity calculation failed (will continue without it)"
+    VORTICITY_AVAILABLE=false
+fi
+
+# Step 5: Detect Ahmed body patch name
+echo ""
+echo "Step 5: Detecting Ahmed body patch name..."
+
+if [ -f "constant/polyMesh/boundary" ]; then
+    # Simple but robust patch detection
+    AHMED_PATCH=$(grep -A 10 -B 10 -i ahmed constant/polyMesh/boundary | grep -E "^[[:space:]]*[a-zA-Z][a-zA-Z0-9_]*[[:space:]]*$" | grep -v "FoamFile\|version\|format\|class\|object" | head -1 | tr -d '[:space:]')
+    
+    if [ -z "$AHMED_PATCH" ]; then
+        # Fallback to common names
+        AHMED_PATCH="ahmedGroup"
+    fi
+    
+    echo "  ✅ Using Ahmed body patch: $AHMED_PATCH"
+else
+    echo "  ❌ Boundary file not found!"
+    exit 1
+fi
+
+# Step 6: Create boundary VTP configuration
+echo ""
+echo "Step 6: Setting up boundary VTP export..."
+
+# Build field list based on what's available
+VTP_FIELDS="p U nut"
+if [ "$PRESSURE_COEFFS_AVAILABLE" = true ]; then
+    VTP_FIELDS="$VTP_FIELDS static(p)_coeff total(p)_coeff"
+fi
+if [ "$VORTICITY_AVAILABLE" = true ]; then
+    VTP_FIELDS="$VTP_FIELDS vorticity"
+fi
+
+cat > system/boundaryVTP << EOF
+/*--------------------------------*- C++ -*----------------------------------*\\
+| =========                 |                                                 |
+| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\\\    /   O peration     | Version:  v2412                                 |
+|   \\\\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\\\/     M anipulation  |                                                 |
+\\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      boundaryVTP;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+boundaryVTP
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          ($VTP_FIELDS);
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        ahmedBody
+        {
+            type        patch;
+            patches     ($AHMED_PATCH);
+            interpolate true;
+        }
+    );
+}
+
+// ************************************************************************* //
+EOF
+
+echo "  ✅ Created boundary VTP configuration"
+echo "  📊 Fields included: $VTP_FIELDS"
+
+# Step 7: Generate cutting planes with REAL error checking
+echo ""
+echo "Step 7: Generating cutting planes..."
+
+postProcess -func cuttingPlane -time $ACTUAL_LATEST_TIME > log.cutting_planes 2>&1
+CUTTING_STATUS=$?
+
+if [ $CUTTING_STATUS -eq 0 ]; then
+    echo "  ✅ Cutting planes command completed"
+    
+    # CRITICAL: Actually verify VTP files were created
+    VTP_FILES_FOUND=$(find postProcessing -name "*.vtp" -path "*/cuttingPlane/*" 2>/dev/null)
+    VTP_COUNT=$(echo "$VTP_FILES_FOUND" | grep -v '^$' | wc -l)
+    
+    if [ $VTP_COUNT -gt 0 ]; then
+        echo "  ✅ Found $VTP_COUNT VTP files - copying to $RUN_DIR/slices/"
+        
+        # Copy with verification
+        COPIED_COUNT=0
+        for vtp_file in $VTP_FILES_FOUND; do
+            if [ -f "$vtp_file" ]; then
+                cp "$vtp_file" "$RUN_DIR/slices/"
+                if [ $? -eq 0 ]; then
+                    COPIED_COUNT=$((COPIED_COUNT + 1))
+                fi
+            fi
+        done
+        
+        echo "  ✅ Successfully copied $COPIED_COUNT slice VTP files"
+        
+        if [ $COPIED_COUNT -eq 0 ]; then
+            echo "  ❌ No VTP files were actually copied!"
+            exit 1
+        fi
+    else
+        echo "  ❌ No VTP files found in postProcessing output"
+        echo "  Checking what was created:"
+        find postProcessing -type f | head -10
+        exit 1
+    fi
+else
+    echo "  ❌ Cutting planes generation failed with exit code: $CUTTING_STATUS"
+    echo "  Error details:"
+    tail -10 log.cutting_planes
+    exit 1
+fi
+
+# Step 8: Generate boundary VTP with REAL error checking
+echo ""
+echo "Step 8: Generating boundary VTP..."
+
+postProcess -func boundaryVTP -time $ACTUAL_LATEST_TIME > log.boundary_vtp 2>&1
+BOUNDARY_STATUS=$?
+
+if [ $BOUNDARY_STATUS -eq 0 ]; then
+    echo "  ✅ Boundary VTP command completed"
+    
+    # CRITICAL: Actually verify boundary VTP was created
+    BOUNDARY_VTP_FILE=$(find postProcessing -name "*.vtp" -path "*/boundaryVTP/*" 2>/dev/null | head -1)
+    
+    if [ -f "$BOUNDARY_VTP_FILE" ]; then
+        cp "$BOUNDARY_VTP_FILE" "$RUN_DIR/boundary_$GEOM_NUM.vtp"
+        
+        if [ -f "$RUN_DIR/boundary_$GEOM_NUM.vtp" ]; then
+            file_size=$(ls -lh "$RUN_DIR/boundary_$GEOM_NUM.vtp" | awk '{print $5}')
+            echo "  ✅ Successfully created $RUN_DIR/boundary_$GEOM_NUM.vtp ($file_size)"
+        else
+            echo "  ❌ Failed to copy boundary VTP file"
+            exit 1
+        fi
+    else
+        echo "  ❌ No boundary VTP file found in postProcessing output"
+        echo "  Checking what was created:"
+        find postProcessing -name "*.vtp" | head -10
+        exit 1
+    fi
+else
+    echo "  ❌ Boundary VTP generation failed with exit code: $BOUNDARY_STATUS"
+    echo "  Error details:"
+    tail -10 log.boundary_vtp
+    exit 1
+fi
+
+# Step 9: Extract force coefficients from log
+echo ""
+echo "Step 9: Extracting force coefficients from simulation log..."
+
+LOG_FILE="log.simpleFoam"
+if [ -f "$LOG_FILE" ]; then
+    # Extract final Cd and Cl values from log
+    FINAL_CD=$(grep "Cd:" "$LOG_FILE" | grep -v "Cd(f)\|Cd(r)" | tail -1 | awk -F: '{print $2}' | awk '{print $1}')
+    FINAL_CL=$(grep "Cl:" "$LOG_FILE" | grep -v "Cl(f)\|Cl(r)" | tail -1 | awk -F: '{print $2}' | awk '{print $1}')
+    
+    if [ ! -z "$FINAL_CD" ] && [ ! -z "$FINAL_CL" ]; then
+        echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "$FINAL_CD,$FINAL_CL" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "  ✅ Created $RUN_DIR/force_mom_$GEOM_NUM.csv with Cd=$FINAL_CD, Cl=$FINAL_CL"
+    else
+        echo "  ⚠️  Could not extract force coefficients from log"
+        echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "0.0,0.0" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+    fi
+else
+    echo "  ⚠️  Log file not found"
+fi
+
+# Step 10: Copy geometry parameters
+echo ""
+echo "Step 10: Copying geometry parameters..."
+
+GEO_SOURCE="geometries/geo_parameters_$GEOM_NUM.csv"
+if [ -f "$GEO_SOURCE" ]; then
+    cp "$GEO_SOURCE" "$RUN_DIR/geo_parameters_$GEOM_NUM.csv"
+    echo "  ✅ Copied geometry parameters"
+else
+    echo "  ⚠️  Geometry parameters file not found: $GEO_SOURCE"
+fi
+
+# Step 11: Copy STL file
+echo ""
+echo "Step 11: Copying STL file..."
+
+STL_SOURCE="constant/triSurface/ahmed_$GEOM_NUM.stl"
+if [ -f "$STL_SOURCE" ]; then
+    cp "$STL_SOURCE" "$RUN_DIR/ahmed_$GEOM_NUM.stl"
+    echo "  ✅ Copied STL file"
+else
+    echo "  ⚠️  STL file not found: $STL_SOURCE"
+fi
+
+# Step 12: Final cleanup
+echo ""
+echo "Step 12: Cleaning up..."
+
+rm -rf postProcessing
+rm -f system/boundaryVTP
+rm -rf postProcessing_temp
+
+echo "  ✅ Cleanup completed"
+
+# Step 13: Final verification
+echo ""
+echo "Step 13: Final verification..."
+echo "=========================================="
+
+echo "📁 $RUN_DIR/"
+
+# Verify slices
+if [ -d "$RUN_DIR/slices" ]; then
+    ACTUAL_SLICE_COUNT=$(ls -1 "$RUN_DIR/slices"/*.vtp 2>/dev/null | wc -l)
+    echo "  ├── 📁 slices/ ($ACTUAL_SLICE_COUNT VTP files)"
+    if [ $ACTUAL_SLICE_COUNT -eq 0 ]; then
+        echo "  │   ❌ NO VTP FILES FOUND IN SLICES!"
+        exit 1
+    else
+        echo "  │   ✅ VTP files confirmed present"
+    fi
+fi
+
+# Verify boundary VTP
+if [ -f "$RUN_DIR/boundary_$GEOM_NUM.vtp" ]; then
+    boundary_size=$(ls -lh "$RUN_DIR/boundary_$GEOM_NUM.vtp" | awk '{print $5}')
+    echo "  ├── 📄 boundary_$GEOM_NUM.vtp ✅ ($boundary_size)"
+else
+    echo "  ├── 📄 boundary_$GEOM_NUM.vtp ❌"
+    exit 1
+fi
+
+# Verify other files
+other_files=("force_mom_$GEOM_NUM.csv" "geo_parameters_$GEOM_NUM.csv" "ahmed_$GEOM_NUM.stl")
+for file in "${other_files[@]}"; do
+    if [ -f "$RUN_DIR/$file" ]; then
+        echo "  ├── 📄 $file ✅"
+    else
+        echo "  ├── 📄 $file ❌"
+    fi
+done
+
+echo "  └── 🎯 Processing completed for geometry $GEOM_NUM"
+
+echo ""
+echo "============================================================================"
+echo "🎉 SUCCESS: VTP files verified and created!"
+echo "============================================================================"
+echo "Simulation time used: $ACTUAL_LATEST_TIME"
+echo "Fields included: $VTP_FIELDS"
+echo "============================================================================"
+
+exit 0

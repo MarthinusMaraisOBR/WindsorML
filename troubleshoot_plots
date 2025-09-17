@@ -1,0 +1,267 @@
+#!/bin/bash
+# Troubleshoot PNG plot generation issues
+
+echo "========================================================================"
+echo "PNG PLOT TROUBLESHOOTING SCRIPT"
+echo "========================================================================"
+
+# Step 1: Check gnuplot
+echo "Step 1: Checking gnuplot installation..."
+if command -v gnuplot &> /dev/null; then
+    echo "  ✅ gnuplot is installed: $(gnuplot --version)"
+    
+    # Test basic gnuplot functionality
+    echo "  Testing basic gnuplot functionality..."
+    gnuplot << 'EOF' 2>&1
+set terminal pngcairo
+set output 'test_plot.png'
+plot sin(x)
+EOF
+    
+    if [ -f "test_plot.png" ]; then
+        echo "  ✅ gnuplot can create PNG files"
+        rm -f test_plot.png
+    else
+        echo "  ❌ gnuplot cannot create PNG files"
+    fi
+else
+    echo "  ❌ gnuplot not found in PATH"
+    exit 1
+fi
+
+# Step 2: Check for log.simpleFoam
+echo ""
+echo "Step 2: Checking for log.simpleFoam..."
+if [ -f "log.simpleFoam" ]; then
+    echo "  ✅ log.simpleFoam exists"
+    echo "  File size: $(du -h log.simpleFoam | cut -f1)"
+    echo "  Line count: $(wc -l < log.simpleFoam)"
+    
+    # Check for key patterns
+    echo ""
+    echo "  Checking for key patterns in log.simpleFoam:"
+    
+    # Check for Time = lines
+    TIME_LINES=$(grep -c "^Time = " log.simpleFoam)
+    echo "    Time steps found: $TIME_LINES"
+    
+    # Check for residual lines
+    UX_LINES=$(grep -c "DILUPBiCG:  Solving for Ux" log.simpleFoam)
+    echo "    Ux residual lines: $UX_LINES"
+    
+    # Check for force coefficient output
+    FORCE_LINES=$(grep -c "forceCoeffs forceCoeffs1 write:" log.simpleFoam)
+    echo "    Force coefficient blocks: $FORCE_LINES"
+    
+    # Check for Cd/Cl lines
+    CD_LINES=$(grep -c "Cd:" log.simpleFoam)
+    CL_LINES=$(grep -c "Cl:" log.simpleFoam)
+    echo "    Cd lines: $CD_LINES"
+    echo "    Cl lines: $CL_LINES"
+    
+    # Show sample Time and residual lines
+    echo ""
+    echo "  Sample Time lines (first 3):"
+    grep "^Time = " log.simpleFoam | head -3
+    
+    echo ""
+    echo "  Sample residual lines (first 3):"
+    grep "DILUPBiCG:  Solving for Ux" log.simpleFoam | head -3
+    
+    echo ""
+    echo "  Sample force coefficient lines (first 5):"
+    grep -A 10 "forceCoeffs forceCoeffs1 write:" log.simpleFoam | head -15
+    
+else
+    echo "  ❌ log.simpleFoam not found!"
+    echo "  Available log files:"
+    ls -la log.* 2>/dev/null || echo "    No log files found"
+    exit 1
+fi
+
+# Step 3: Test manual data extraction
+echo ""
+echo "Step 3: Testing manual data extraction..."
+
+# Test residuals extraction
+echo "  Testing residuals extraction..."
+cat > test_residuals.awk << 'EOF'
+BEGIN { 
+    iteration = 0 
+    ux = ""; uy = ""; uz = ""; p = ""; k = ""; omega = ""
+}
+/^Time = / { 
+    iteration++ 
+    ux = ""; uy = ""; uz = ""; p = ""; k = ""; omega = ""
+}
+/DILUPBiCG:  Solving for Ux/ { ux = $8 }
+/DILUPBiCG:  Solving for Uy/ { uy = $8 }
+/DILUPBiCG:  Solving for Uz/ { uz = $8 }
+/GAMG:  Solving for p/ { p = $7 }
+/DILUPBiCG:  Solving for k/ { k = $8 }
+/DILUPBiCG:  Solving for omega/ { omega = $8 }
+/ExecutionTime/ { 
+    if (ux != "" && uy != "" && uz != "" && p != "" && k != "" && omega != "") {
+        printf "%d %s %s %s %s %s %s\n", iteration, ux, uy, uz, p, k, omega
+    }
+}
+EOF
+
+RESIDUAL_TEST=$(awk -f test_residuals.awk log.simpleFoam | wc -l)
+echo "    Extracted residual lines: $RESIDUAL_TEST"
+
+if [ $RESIDUAL_TEST -gt 0 ]; then
+    echo "    Sample residual data (first 3 lines):"
+    awk -f test_residuals.awk log.simpleFoam | head -3
+else
+    echo "    ❌ No residual data extracted - checking log format..."
+    echo "    Sample solver lines:"
+    grep -E "(Solving for|ExecutionTime)" log.simpleFoam | head -10
+fi
+
+# Test force coefficients extraction
+echo ""
+echo "  Testing force coefficients extraction..."
+cat > test_force_coeffs.awk << 'EOF'
+BEGIN { 
+    iteration = 0
+    cd_value = ""
+    cl_value = ""
+}
+/^Time = / { 
+    iteration++
+    cd_value = ""
+    cl_value = ""
+}
+/forceCoeffs forceCoeffs1 write:/ {
+    getline  # Skip the next line
+    getline  # Skip another line
+    while (getline > 0) {
+        if ($0 ~ /^[[:space:]]*Cd:/ && $0 !~ /Cd\(f\)/ && $0 !~ /Cd\(r\)/) {
+            gsub(/^[[:space:]]*Cd:[[:space:]]*/, "", $0)
+            cd_value = $1
+        }
+        if ($0 ~ /^[[:space:]]*Cl:/ && $0 !~ /Cl\(f\)/ && $0 !~ /Cl\(r\)/) {
+            gsub(/^[[:space:]]*Cl:[[:space:]]*/, "", $0)
+            cl_value = $1
+            break
+        }
+    }
+    if (cd_value != "" && cl_value != "") {
+        printf "%d %s %s\n", iteration, cd_value, cl_value
+    }
+}
+EOF
+
+FORCE_TEST=$(awk -f test_force_coeffs.awk log.simpleFoam | wc -l)
+echo "    Extracted force coefficient lines: $FORCE_TEST"
+
+if [ $FORCE_TEST -gt 0 ]; then
+    echo "    Sample force coefficient data (first 3 lines):"
+    awk -f test_force_coeffs.awk log.simpleFoam | head -3
+else
+    echo "    ❌ No force coefficient data extracted - checking log format..."
+    echo "    Force coefficient block structure:"
+    grep -A 20 "forceCoeffs forceCoeffs1 write:" log.simpleFoam | head -25
+fi
+
+# Clean up temporary files
+rm -f test_residuals.awk test_force_coeffs.awk
+
+# Step 4: Check run directories for existing plots
+echo ""
+echo "Step 4: Checking run directories for PNG files..."
+for run_dir in run_*; do
+    if [ -d "$run_dir" ]; then
+        PNG_COUNT=$(ls -1 "$run_dir"/*.png 2>/dev/null | wc -l)
+        DAT_COUNT=$(ls -1 "$run_dir"/*.dat 2>/dev/null | wc -l)
+        echo "  📁 $run_dir/: $PNG_COUNT PNG files, $DAT_COUNT DAT files"
+        
+        if [ $PNG_COUNT -gt 0 ]; then
+            echo "    PNG files found:"
+            ls -la "$run_dir"/*.png 2>/dev/null | sed 's/^/      /'
+        fi
+        
+        if [ $DAT_COUNT -gt 0 ]; then
+            echo "    DAT files found:"
+            ls -la "$run_dir"/*.dat 2>/dev/null | sed 's/^/      /'
+            
+            # Check if DAT files have data
+            for dat_file in "$run_dir"/*.dat; do
+                if [ -f "$dat_file" ]; then
+                    line_count=$(wc -l < "$dat_file")
+                    echo "      $(basename "$dat_file"): $line_count lines"
+                    if [ $line_count -gt 1 ]; then
+                        echo "        Sample data:"
+                        head -5 "$dat_file" | sed 's/^/          /'
+                    fi
+                fi
+            done
+        fi
+    fi
+done
+
+echo ""
+echo "========================================================================"
+echo "DIAGNOSIS SUMMARY"
+echo "========================================================================"
+
+if [ $RESIDUAL_TEST -gt 0 ] && [ $FORCE_TEST -gt 0 ]; then
+    echo "✅ Data extraction is working - issue may be in postprocessing script"
+    echo ""
+    echo "RECOMMENDED ACTIONS:"
+    echo "1. Re-run postprocessing on geometry 5 (has fresh data) to test:"
+    echo "   ./postprocessing 5"
+    echo ""
+    echo "2. Check if PNG files are created in run_5/"
+    echo ""
+    echo "3. If still no PNG files, check gnuplot terminal support:"
+    echo "   gnuplot -e 'show terminal'"
+    echo ""
+    echo "4. Test manual plot creation with extracted data:"
+    echo "   cd run_5/"
+    echo "   gnuplot -e 'set terminal pngcairo; set output \"test.png\"; plot sin(x); exit'"
+    
+elif [ $RESIDUAL_TEST -eq 0 ] && [ $FORCE_TEST -eq 0 ]; then
+    echo "❌ No data extraction working - log.simpleFoam format issue"
+    echo ""
+    echo "RECOMMENDED ACTIONS:"
+    echo "1. Check if simulation actually ran to completion"
+    echo "2. Verify log.simpleFoam contains solver output"
+    echo "3. Check forceCoeffs1 function is enabled in system/controlDict"
+    echo "4. Look for alternative log files in run_5/ directory"
+    
+elif [ $RESIDUAL_TEST -eq 0 ]; then
+    echo "⚠️  Residuals extraction failed but force coefficients work"
+    echo ""
+    echo "RECOMMENDED ACTIONS:"
+    echo "1. Check solver names in log file (might be different from expected)"
+    echo "2. Update residuals AWK script for your OpenFOAM version"
+    echo "3. Re-run: ./postprocessing 5  (will create force plot but not residuals plot)"
+    
+else
+    echo "⚠️  Force coefficients extraction failed but residuals work"
+    echo ""
+    echo "RECOMMENDED ACTIONS:"
+    echo "1. Check forceCoeffs1 output format in log.simpleFoam"
+    echo "2. Verify forceCoeffs1 function is properly configured"
+    echo "3. Re-run: ./postprocessing 5  (will create residuals plot but not force plot)"
+fi
+
+# Special check for run_5 (has fresh data)
+echo ""
+echo "SPECIAL CHECK FOR run_5 (current data):"
+if [ -d "run_5" ]; then
+    echo "  📁 run_5/ contents:"
+    ls -la run_5/ | head -15
+    
+    echo ""
+    echo "  Quick test recommendation:"
+    echo "    cd run_5/"
+    echo "    ls -la *.dat *.png"
+    echo "    head -5 *geom5.dat"
+else
+    echo "  ❌ run_5/ directory not found!"
+fi
+
+echo "========================================================================"

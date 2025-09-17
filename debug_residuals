@@ -1,0 +1,157 @@
+#!/bin/bash
+# Debug script to figure out why residuals extraction is failing
+
+echo "========================================================================"
+echo "DEBUGGING RESIDUALS EXTRACTION"
+echo "========================================================================"
+
+LOG_FILE="log.simpleFoam"
+
+echo "1. Checking residual patterns in log.simpleFoam..."
+
+# Check what solver lines actually look like
+echo "Sample solver lines (first 10):"
+grep -E "(Solving for|ExecutionTime)" "$LOG_FILE" | head -10
+echo ""
+
+# Check specific patterns
+echo "2. Checking specific patterns:"
+echo "  Ux solver lines:" $(grep -c "Solving for Ux" "$LOG_FILE")
+echo "  Uy solver lines:" $(grep -c "Solving for Uy" "$LOG_FILE")  
+echo "  Uz solver lines:" $(grep -c "Solving for Uz" "$LOG_FILE")
+echo "  p solver lines:" $(grep -c "Solving for p" "$LOG_FILE")
+echo "  k solver lines:" $(grep -c "Solving for k" "$LOG_FILE")
+echo "  omega solver lines:" $(grep -c "Solving for omega" "$LOG_FILE")
+echo "  ExecutionTime lines:" $(grep -c "ExecutionTime" "$LOG_FILE")
+echo "  Time = lines:" $(grep -c "^Time = " "$LOG_FILE")
+
+# Show exact format of residual lines
+echo ""
+echo "3. Exact format of residual lines:"
+echo "Ux lines (first 3):"
+grep "Solving for Ux" "$LOG_FILE" | head -3
+
+echo ""
+echo "ExecutionTime lines (first 3):"
+grep "ExecutionTime" "$LOG_FILE" | head -3
+
+# Test simplified AWK script with debug output
+echo ""
+echo "4. Testing simplified AWK extraction with debug output..."
+
+awk '
+BEGIN { 
+    iteration = 0 
+    debug_count = 0
+}
+/^Time = / { 
+    iteration++ 
+    if (iteration <= 3) print "DEBUG: Found Time = line, iteration now:", iteration
+}
+/smoothSolver:.*Solving for Ux.*Final residual = / { 
+    match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+    if (iteration <= 3) print "DEBUG: Found Ux line, extracted:", arr[1]
+    ux_final = arr[1]
+}
+/ExecutionTime/ { 
+    debug_count++
+    if (debug_count <= 3) print "DEBUG: ExecutionTime found, iteration:", iteration, "ux_final:", ux_final
+}
+' "$LOG_FILE"
+
+echo ""
+echo "5. Testing alternative patterns..."
+
+# Test if the issue is with the regex pattern
+echo "Testing alternative Final residual patterns:"
+grep "Final residual" "$LOG_FILE" | head -5
+
+echo ""
+echo "6. Testing manual extraction for one iteration..."
+
+# Extract one complete iteration manually
+echo "Looking for first complete iteration set:"
+awk '
+/^Time = / { 
+    time_line = $0
+    getline_count = 0
+    ux = ""; uy = ""; uz = ""; p = ""; k = ""; omega = ""
+    
+    # Read next several lines to get all residuals
+    while (getline > 0 && getline_count < 20) {
+        getline_count++
+        if ($0 ~ /smoothSolver:.*Solving for Ux.*Final residual = /) {
+            match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+            ux = arr[1]
+            print "Found Ux:", ux
+        }
+        if ($0 ~ /smoothSolver:.*Solving for Uy.*Final residual = /) {
+            match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+            uy = arr[1]
+            print "Found Uy:", uy
+        }
+        if ($0 ~ /smoothSolver:.*Solving for Uz.*Final residual = /) {
+            match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+            uz = arr[1]
+            print "Found Uz:", uz
+        }
+        if ($0 ~ /GAMG:.*Solving for p.*Final residual = /) {
+            match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+            p = arr[1]
+            print "Found p:", p
+        }
+        if ($0 ~ /smoothSolver:.*Solving for k.*Final residual = /) {
+            match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+            k = arr[1]
+            print "Found k:", k
+        }
+        if ($0 ~ /smoothSolver:.*Solving for omega.*Final residual = /) {
+            match($0, /Final residual = ([0-9\.e\-\+]+)/, arr)
+            omega = arr[1]
+            print "Found omega:", omega
+        }
+        if ($0 ~ /ExecutionTime/) {
+            print "ExecutionTime reached"
+            if (ux != "" && uy != "" && uz != "" && p != "" && k != "" && omega != "") {
+                print "COMPLETE SET:", ux, uy, uz, p, k, omega
+            } else {
+                print "INCOMPLETE SET - missing values"
+            }
+            exit
+        }
+    }
+}
+' "$LOG_FILE"
+
+echo ""
+echo "========================================================================"
+echo "DIAGNOSIS"
+echo "========================================================================"
+
+# Count actual matches for our patterns
+UX_MATCHES=$(grep -c "smoothSolver:.*Solving for Ux.*Final residual = " "$LOG_FILE")
+EXEC_MATCHES=$(grep -c "ExecutionTime" "$LOG_FILE")
+
+echo "Pattern matches found:"
+echo "  Ux pattern matches: $UX_MATCHES"  
+echo "  ExecutionTime matches: $EXEC_MATCHES"
+
+if [ $UX_MATCHES -eq 0 ]; then
+    echo ""
+    echo "❌ ISSUE: Ux pattern not matching!"
+    echo "Let's check the exact Ux line format:"
+    grep "Solving for Ux" "$LOG_FILE" | head -1
+    echo ""
+    echo "Suggested fix: Check spacing and exact format"
+elif [ $EXEC_MATCHES -eq 0 ]; then
+    echo ""
+    echo "❌ ISSUE: ExecutionTime pattern not matching!"
+    echo "Let's check what comes after residuals:"
+    grep -A 5 "Solving for omega" "$LOG_FILE" | head -10
+else
+    echo ""
+    echo "🤔 Patterns match but something else is wrong..."
+    echo "This suggests a logic issue in the AWK script"
+fi
+
+echo "========================================================================"
