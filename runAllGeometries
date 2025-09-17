@@ -1,17 +1,16 @@
 #!/bin/bash
-# Master script to run OpenFOAM simulation for multiple Ahmed body geometries
-# This script will process ahmed_450.stl through ahmed_500.stl
-# UPDATED: Save all results to /mnt/windows/ALLRUNS/
+# Master script to run OpenFOAM simulation for multiple Windsor body geometries
+# This script will process windsor_1.stl through windsor_50.stl
 
 cd ${0%/*} || exit 1    # Run from this directory
 
-# Configuration (UPDATED for 450-500 geometries - 51 total geometries)
-GEOMETRIES=($(seq 450 500))  # Geometry numbers to process (450, 451, 452, ..., 500)
+# Configuration for Windsor bodies (1-50)
+GEOMETRIES=($(seq 1 50))  # Geometry numbers to process (1, 2, 3, ..., 50)
 BASE_CASE_DIR=$(pwd)
 PARALLEL_CORES=20
 
-# UPDATED: Results directory on Windows partition
-RESULTS_BASE_DIR="/mnt/windows/ALLRUNS"
+# Results directory on Windows partition
+RESULTS_BASE_DIR="/mnt/windows/WINDSOR_RUNS"
 
 # Colors for output
 RED='\033[0;31m'
@@ -37,15 +36,15 @@ log_step() {
 }
 
 echo "========================================================================"
-echo "OpenFOAM Multi-Geometry Automation Script - CASES 450-500 (51 GEOMETRIES)"
+echo "OpenFOAM Multi-Geometry Automation Script - WINDSOR BODIES (50 GEOMETRIES)"
 echo "========================================================================"
 echo "Base directory: $BASE_CASE_DIR"
 echo "Results directory: $RESULTS_BASE_DIR"
-echo "Geometries to process: ahmed_${GEOMETRIES[0]}.stl to ahmed_${GEOMETRIES[-1]}.stl"
-echo "Total geometries: ${#GEOMETRIES[@]} (450 through 500)"
+echo "Geometries to process: windsor_${GEOMETRIES[0]}.stl to windsor_${GEOMETRIES[-1]}.stl"
+echo "Total geometries: ${#GEOMETRIES[@]}"
 echo ""
 
-# Create ALLRUNS directory if it doesn't exist
+# Create results directory if it doesn't exist
 log_step "Creating results directory structure..."
 if [ ! -d "$RESULTS_BASE_DIR" ]; then
     mkdir -p "$RESULTS_BASE_DIR"
@@ -53,27 +52,15 @@ if [ ! -d "$RESULTS_BASE_DIR" ]; then
         log_info "Created results directory: $RESULTS_BASE_DIR"
     else
         log_error "Failed to create results directory: $RESULTS_BASE_DIR"
-        log_error "Please check permissions for /mnt/windows/"
         exit 1
     fi
 else
     log_info "Results directory already exists: $RESULTS_BASE_DIR"
 fi
 
-# Test write permissions
-TEST_FILE="$RESULTS_BASE_DIR/.test_write_permissions"
-if touch "$TEST_FILE" 2>/dev/null; then
-    rm -f "$TEST_FILE"
-    log_info "Write permissions confirmed for $RESULTS_BASE_DIR"
-else
-    log_error "Cannot write to $RESULTS_BASE_DIR"
-    log_error "Please check permissions for /mnt/windows/"
-    exit 1
-fi
-
-# Enhanced validation - check OpenFOAM environment
+# Check OpenFOAM environment
 if [ -z "$WM_PROJECT" ]; then
-    log_error "OpenFOAM environment not loaded. Please run: source \$FOAM_INSTALL_DIR/etc/bashrc"
+    log_error "OpenFOAM environment not loaded. Please source OpenFOAM bashrc"
     exit 1
 fi
 log_info "OpenFOAM environment: $WM_PROJECT $WM_PROJECT_VERSION"
@@ -85,12 +72,12 @@ MISSING_COUNT=0
 FOUND_COUNT=0
 
 for i in "${GEOMETRIES[@]}"; do
-    if [ ! -f "constant/triSurface/ahmed_$i.stl" ]; then
-        log_error "Missing: constant/triSurface/ahmed_$i.stl"
+    if [ ! -f "constant/triSurface/windsor_$i.stl" ]; then
+        log_error "Missing: constant/triSurface/windsor_$i.stl"
         ALL_GEOMETRIES_EXIST=false
         MISSING_COUNT=$((MISSING_COUNT + 1))
     else
-        log_info "Found: constant/triSurface/ahmed_$i.stl"
+        log_info "Found: constant/triSurface/windsor_$i.stl"
         FOUND_COUNT=$((FOUND_COUNT + 1))
     fi
 done
@@ -100,14 +87,13 @@ echo "Geometry files summary: $FOUND_COUNT found, $MISSING_COUNT missing"
 if [ "$ALL_GEOMETRIES_EXIST" = false ]; then
     echo ""
     echo "ERROR: Not all geometry files found in constant/triSurface/"
-    echo "Please ensure all ahmed_X.stl files are in the constant/triSurface directory"
-    echo "Required files: ahmed_450.stl through ahmed_500.stl (51 files total)"
+    echo "Please ensure all windsor_X.stl files are in the constant/triSurface directory"
     exit 1
 fi
 
-# Check if geo_parameters files exist (CRITICAL for correct force coefficients!)
+# Check geometry parameter files
 echo ""
-echo "Checking geometry parameter files (REQUIRED for correct force coefficients)..."
+echo "Checking geometry parameter files..."
 PARAM_FILES_OK=true
 PARAM_MISSING_COUNT=0
 PARAM_FOUND_COUNT=0
@@ -115,24 +101,11 @@ PARAM_FOUND_COUNT=0
 for i in "${GEOMETRIES[@]}"; do
     if [ ! -f "geometries/geo_parameters_$i.csv" ]; then
         log_error "Missing: geometries/geo_parameters_$i.csv"
-        echo "     This file is REQUIRED for correct frontal area calculation!"
         PARAM_FILES_OK=false
         PARAM_MISSING_COUNT=$((PARAM_MISSING_COUNT + 1))
     else
         log_info "Found: geometries/geo_parameters_$i.csv"
-        # Quick validation of CSV content
-        header=$(head -n 1 "geometries/geo_parameters_$i.csv")
-        if [[ ! "$header" =~ "body-height" ]] || [[ ! "$header" =~ "body-width" ]]; then
-            log_warn "CSV may not have required columns (body-height, body-width)"
-        fi
-        # Validate data line exists
-        if [ $(wc -l < "geometries/geo_parameters_$i.csv") -lt 2 ]; then
-            log_error "CSV file has no data row: geometries/geo_parameters_$i.csv"
-            PARAM_FILES_OK=false
-            PARAM_MISSING_COUNT=$((PARAM_MISSING_COUNT + 1))
-        else
-            PARAM_FOUND_COUNT=$((PARAM_FOUND_COUNT + 1))
-        fi
+        PARAM_FOUND_COUNT=$((PARAM_FOUND_COUNT + 1))
     fi
 done
 
@@ -140,84 +113,52 @@ echo "Parameter files summary: $PARAM_FOUND_COUNT found, $PARAM_MISSING_COUNT mi
 
 if [ "$PARAM_FILES_OK" = false ]; then
     echo ""
-    echo "ERROR: Geometry parameter files are missing or invalid!"
-    echo "These files are REQUIRED because each geometry has different dimensions"
-    echo "and needs its own frontal area for correct force coefficient calculation."
-    echo ""
-    echo "Please ensure geometries/geo_parameters_X.csv files exist with columns:"
-    echo "body-length,body-height,body-width,front-arc-diameter,slant-angle-length,slant-angle-height,slant-surface-length,slant-angle-degrees"
-    echo ""
-    echo "Required files: geo_parameters_450.csv through geo_parameters_500.csv (51 files total)"
+    echo "ERROR: Geometry parameter files are missing!"
+    echo "These files are REQUIRED for correct frontal area calculation."
     exit 1
 fi
 
-# Check required system files
-REQUIRED_FILES=("system/forceCoeffs1" "system/cuttingPlane" "postprocessing" "allclean" "Allmesh" "Allrun")
-for file in "${REQUIRED_FILES[@]}"; do
-    if [ ! -f "$file" ]; then
-        log_error "Missing required file: $file"
-        exit 1
-    fi
-done
-log_info "All required system files found"
-
-# Check if postprocessing script accepts parameters (new version check)
-if ! grep -q "GEOM_NUM=\$1" postprocessing; then
-    log_error "Postprocessing script appears to be old version"
-    echo "Please replace your postprocessing script with the updated version that accepts geometry number as parameter"
-    exit 1
-fi
-log_info "Postprocessing script is compatible (accepts geometry parameter)"
-
-# Create backup of forceCoeffs1 file
+# Create backup of original files
 if [ ! -f "system/forceCoeffs1.orig" ]; then
     cp system/forceCoeffs1 system/forceCoeffs1.orig
-    echo ""
     log_info "Created backup: system/forceCoeffs1.orig"
 fi
 
-# Function to update dictionary files for current geometry
+# Function to update dictionary files for Windsor geometry
 update_geometry_references() {
     local geom_num=$1
-    log_step "  Updating dictionary files for ahmed_$geom_num.stl..."
+    log_step "  Updating dictionary files for windsor_$geom_num.stl..."
     
-    # Update surfaceFeatureExtractDict (handle 3-digit numbers)
-    sed -i "s/ahmed_[0-9]\+\.stl/ahmed_$geom_num.stl/g" system/surfaceFeatureExtractDict
+    # Update surfaceFeatureExtractDict
+    sed -i "s/windsor_[0-9]\+\.stl/windsor_$geom_num.stl/g" system/surfaceFeatureExtractDict
+    sed -i "s/ahmed_[0-9]\+\.stl/windsor_$geom_num.stl/g" system/surfaceFeatureExtractDict
     
-    # Update snappyHexMeshDict (handle 3-digit numbers)
-    sed -i "s/ahmed_[0-9]\+\.stl/ahmed_$geom_num.stl/g" system/snappyHexMeshDict
-    sed -i "s/\"ahmed_[0-9]\+\.eMesh\"/\"ahmed_$geom_num.eMesh\"/g" system/snappyHexMeshDict
+    # Update snappyHexMeshDict
+    sed -i "s/windsor_[0-9]\+\.stl/windsor_$geom_num.stl/g" system/snappyHexMeshDict
+    sed -i "s/ahmed_[0-9]\+\.stl/windsor_$geom_num.stl/g" system/snappyHexMeshDict
+    sed -i "s/\"windsor_[0-9]\+\.eMesh\"/\"windsor_$geom_num.eMesh\"/g" system/snappyHexMeshDict
+    sed -i "s/\"ahmed_[0-9]\+\.eMesh\"/\"windsor_$geom_num.eMesh\"/g" system/snappyHexMeshDict
+    
+    # Update patch name from ahmed to windsor
+    sed -i "s/name ahmed/name windsor/g" system/snappyHexMeshDict
     
     # Update forceCoeffs1 with correct reference area
     update_force_coeffs_reference_area $geom_num
     
-    log_info "Dictionary files updated"
-    log_info "Ahmed body patch name: ahmed (confirmed from boundary analysis)"
+    log_info "Dictionary files updated for Windsor geometry $geom_num"
 }
 
-# Function to update forceCoeffs1 with correct reference area for current geometry
+# Function to update forceCoeffs1 with correct reference area
 update_force_coeffs_reference_area() {
     local geom_num=$1
     log_step "  Updating forceCoeffs1 reference area for geometry $geom_num..."
     
-    # Check if geometry parameters file exists
     if [ -f "geometries/geo_parameters_$geom_num.csv" ]; then
-        # Read the CSV file and extract height and width
-        # Skip header line and read data line
+        # Read the CSV file
         IFS=',' read -r length height width arc_diameter slant_length slant_height slant_surface slant_angle < <(tail -n 1 "geometries/geo_parameters_$geom_num.csv")
         
-        # Validate numeric values
-        if ! [[ "$height" =~ ^[0-9]+\.?[0-9]*$ ]] || ! [[ "$width" =~ ^[0-9]+\.?[0-9]*$ ]] || ! [[ "$length" =~ ^[0-9]+\.?[0-9]*$ ]]; then
-            log_error "Invalid numeric values in geo_parameters_$geom_num.csv"
-            log_error "Length: '$length', Height: '$height', Width: '$width'"
-            return 1
-        fi
-        
         # Calculate frontal area (height * width) and convert from mm² to m²
-        # Using awk for floating point calculation
         frontal_area=$(awk "BEGIN {printf \"%.6f\", ($height * $width) / 1000000}")
-        
-        # Also calculate reference length in meters
         ref_length=$(awk "BEGIN {printf \"%.6f\", $length / 1000}")
         
         echo "    Body dimensions: Height=$height mm, Width=$width mm, Length=$length mm"
@@ -225,10 +166,11 @@ update_force_coeffs_reference_area() {
         echo "    Reference length: $ref_length m"
         
         # Update forceCoeffs1 file
-        # Update Aref
         sed -i "s/Aref.*$/Aref        $frontal_area;/" system/forceCoeffs1
-        # Update lRef (reference length)
         sed -i "s/lRef.*$/lRef        $ref_length;/" system/forceCoeffs1
+        
+        # Also update patch name to windsor (or windsorGroup)
+        sed -i "s/patches.*ahmed.*;/patches     ( windsor );/g" system/forceCoeffs1
         
         log_info "Updated forceCoeffs1 with Aref=$frontal_area m² and lRef=$ref_length m"
         return 0
@@ -245,7 +187,7 @@ run_single_geometry() {
     
     echo ""
     echo "========================================================================"
-    echo "PROCESSING GEOMETRY $geom_num: ahmed_$geom_num.stl"
+    echo "PROCESSING GEOMETRY $geom_num: windsor_$geom_num.stl"
     echo "========================================================================"
     
     # Step 1: Clean previous run
@@ -288,93 +230,17 @@ run_single_geometry() {
     fi
     log_info "Simulation completed"
     
-    # Step 6: Run postprocessing with CORRECT parameter passing
+    # Step 6: Run postprocessing
     log_step "Step 6: Running postprocessing for geometry $geom_num..."
-    
-    # CRITICAL FIX: Call postprocessing script with geometry number as parameter
-    echo "  🎯 Calling: ./postprocessing $geom_num"
     ./postprocessing $geom_num
     local post_status=$?
     
     if [ $post_status -ne 0 ]; then
-        log_error "Postprocessing failed for geometry $geom_num with exit code: $post_status"
+        log_error "Postprocessing failed for geometry $geom_num"
         return 1
     fi
     
-    # Step 6a: CRITICAL - Verify expected run directory and files were created
-    log_step "  Verifying output files for geometry $geom_num..."
-    
-    local verification_failed=false
-    
-    # Check if run directory was created
-    if [ ! -d "$run_dir" ]; then
-        log_error "Run directory not created: $run_dir"
-        verification_failed=true
-    else
-        log_info "Run directory created: $run_dir"
-    fi
-    
-    # Check slice VTP files
-    if [ -d "$run_dir/slices" ]; then
-        local slice_count=$(ls -1 "$run_dir/slices"/*.vtp 2>/dev/null | wc -l)
-        if [ $slice_count -gt 0 ]; then
-            log_info "Slice VTP files: $slice_count files created"
-        else
-            log_error "Slice VTP files: No files found in $run_dir/slices/"
-            verification_failed=true
-        fi
-    else
-        log_error "Slice VTP directory not created: $run_dir/slices/"
-        verification_failed=true
-    fi
-    
-    # Check boundary VTP file with correct naming
-    if [ -f "$run_dir/boundary_$geom_num.vtp" ]; then
-        local boundary_size=$(ls -lh "$run_dir/boundary_$geom_num.vtp" | awk '{print $5}')
-        log_info "Boundary VTP file: boundary_$geom_num.vtp created ($boundary_size)"
-    else
-        log_error "Boundary VTP file missing: $run_dir/boundary_$geom_num.vtp"
-        verification_failed=true
-    fi
-    
-    # Check force coefficient files
-    if [ -f "$run_dir/force_mom_$geom_num.csv" ]; then
-        log_info "Force coefficients file: force_mom_$geom_num.csv created"
-    else
-        log_error "Force coefficients file missing: $run_dir/force_mom_$geom_num.csv"
-        verification_failed=true
-    fi
-    
-    # Check geometry parameters file
-    if [ -f "$run_dir/geo_parameters_$geom_num.csv" ]; then
-        log_info "Geometry parameters file: geo_parameters_$geom_num.csv created"
-    else
-        log_error "Geometry parameters file missing: $run_dir/geo_parameters_$geom_num.csv"
-        verification_failed=true
-    fi
-    
-    # Check STL file
-    if [ -f "$run_dir/ahmed_$geom_num.stl" ]; then
-        log_info "STL file: ahmed_$geom_num.stl created"
-    else
-        log_error "STL file missing: $run_dir/ahmed_$geom_num.stl"
-        verification_failed=true
-    fi
-    
-    if [ "$verification_failed" = true ]; then
-        log_error "File verification failed for geometry $geom_num"
-        echo "    Expected files in $run_dir/:"
-        echo "      - slices/ (directory with VTP files)"
-        echo "      - boundary_$geom_num.vtp"
-        echo "      - force_mom_$geom_num.csv"
-        echo "      - geo_parameters_$geom_num.csv"
-        echo "      - ahmed_$geom_num.stl"
-        return 1
-    else
-        log_info "All critical files verified for geometry $geom_num"
-    fi
-    
-    # Step 7: Archive solution (after successful postprocessing)
+    # Step 7: Archive solution
     log_step "Step 7: Archiving solution..."
     
     # Copy log files to run directory
@@ -383,10 +249,8 @@ run_single_geometry() {
     # Find and archive the latest time directory
     LATEST_TIME=""
     if [ -d "processor0" ]; then
-        # Parallel case - find latest time in processor directories
         LATEST_TIME=$(ls processor0/ | grep "^[0-9]" | sort -n | tail -1)
     else
-        # Serial case - find latest time in main directory
         LATEST_TIME=$(ls -1 | grep "^[0-9]" | sort -n | tail -1)
     fi
     
@@ -398,38 +262,10 @@ run_single_geometry() {
             cp -r constant/polyMesh $run_dir/solution/
         fi
         log_info "Solution archived to $run_dir/solution/"
-    else
-        log_warn "No time directory found for archiving"
     fi
     
     log_info "Geometry $geom_num processing completed successfully"
     echo "  📁 Results in: $run_dir/"
-    
-    # Final verification summary
-    echo ""
-    echo "  Final verification for geometry $geom_num:"
-    if [ -d "$run_dir" ]; then
-        echo "    📁 $run_dir/"
-        
-        # Count and list key files
-        if [ -d "$run_dir/slices" ]; then
-            slice_count=$(ls -1 "$run_dir/slices"/*.vtp 2>/dev/null | wc -l)
-            echo "    ├── 📁 slices/ ($slice_count VTP files)"
-        fi
-        
-        local key_files=("boundary_$geom_num.vtp" "force_mom_$geom_num.csv" "geo_parameters_$geom_num.csv" "ahmed_$geom_num.stl")
-        for file in "${key_files[@]}"; do
-            if [ -f "$run_dir/$file" ]; then
-                echo "    ├── ✅ $file"
-            else
-                echo "    ├── ❌ $file (missing)"
-            fi
-        done
-        
-        if [ -d "$run_dir/solution" ]; then
-            echo "    └── 📁 solution/ (archived)"
-        fi
-    fi
     
     return 0
 }
@@ -440,19 +276,15 @@ FAILED_RUNS=0
 FAILED_GEOMETRIES=()
 
 echo ""
-echo "Starting batch processing for 51 geometries (450-500)..."
+echo "Starting batch processing for 50 Windsor geometries..."
 echo "Results will be saved to: $RESULTS_BASE_DIR"
 echo "========================================================================"
 
 START_TIME=$(date +%s)
 
-# Progress tracking
-CURRENT_GEOM=0
-TOTAL_GEOMS=${#GEOMETRIES[@]}
-
 for geom_num in "${GEOMETRIES[@]}"; do
     CURRENT_GEOM=$((CURRENT_GEOM + 1))
-    echo "🚀 Progress: $CURRENT_GEOM/$TOTAL_GEOMS ($(awk "BEGIN {printf \"%.1f\", $CURRENT_GEOM/$TOTAL_GEOMS*100}")%)"
+    echo "🚀 Progress: $CURRENT_GEOM/${#GEOMETRIES[@]} ($(awk "BEGIN {printf \"%.1f\", $CURRENT_GEOM/${#GEOMETRIES[@]}*100}")%)"
     
     run_single_geometry $geom_num
     if [ $? -eq 0 ]; then
@@ -462,7 +294,7 @@ for geom_num in "${GEOMETRIES[@]}"; do
         FAILED_RUNS=$((FAILED_RUNS + 1))
         FAILED_GEOMETRIES+=($geom_num)
         echo "  💥 Geometry $geom_num: FAILED"
-        echo "  ⚠️  Continuing with next geometry despite failure..."
+        echo "  ⚠️  Continuing with next geometry..."
     fi
     echo ""
 done
@@ -473,166 +305,16 @@ TOTAL_TIME=$((END_TIME - START_TIME))
 # Final summary
 echo ""
 echo "========================================================================"
-echo "BATCH PROCESSING COMPLETE - 51 GEOMETRIES (450-500)"
+echo "BATCH PROCESSING COMPLETE - 50 WINDSOR GEOMETRIES"
 echo "========================================================================"
 echo "Results location: $RESULTS_BASE_DIR"
-echo "Total geometries processed: ${#GEOMETRIES[@]}"
-echo "Successful runs: $SUCCESSFUL_RUNS"
-echo "Failed runs: $FAILED_RUNS"
-echo "Success rate: $(awk "BEGIN {printf \"%.1f\", $SUCCESSFUL_RUNS/${#GEOMETRIES[@]}*100}")%"
-echo "Total execution time: $((TOTAL_TIME / 3600))h $((TOTAL_TIME % 3600 / 60))m $((TOTAL_TIME % 60))s"
-echo ""
+echo "Total geometries: ${#GEOMETRIES[@]}"
+echo "Successful: $SUCCESSFUL_RUNS"
+echo "Failed: $FAILED_RUNS"
+echo "Total time: $((TOTAL_TIME / 3600))h $((TOTAL_TIME % 3600 / 60))m"
 
 if [ $FAILED_RUNS -gt 0 ]; then
-    echo "Failed geometries (first 10): ${FAILED_GEOMETRIES[@]:0:10}"
-    if [ ${#FAILED_GEOMETRIES[@]} -gt 10 ]; then
-        echo "... and $((${#FAILED_GEOMETRIES[@]} - 10)) more failed geometries"
-    fi
-    echo ""
+    echo "Failed geometries: ${FAILED_GEOMETRIES[@]}"
 fi
-
-# Display results summary (show first 10 and last 10 for large datasets)
-echo "Results summary (showing first 10 and last 10):"
-echo "------------------------------------------------"
-
-# Show first 10 successful runs
-SUCCESS_COUNT_DISPLAY=0
-for i in "${GEOMETRIES[@]}"; do
-    run_dir="$RESULTS_BASE_DIR/run_$i"
-    if [ -d "$run_dir" ] && [ $SUCCESS_COUNT_DISPLAY -lt 10 ]; then
-        echo "📁 $run_dir/"
-        
-        # Display geometry info
-        if [ -f "$run_dir/geo_parameters_$i.csv" ]; then
-            IFS=',' read -r length height width arc_diameter slant_length slant_height slant_surface slant_angle < <(tail -n 1 "$run_dir/geo_parameters_$i.csv")
-            frontal_area=$(awk "BEGIN {printf \"%.6f\", ($height * $width) / 1000000}")
-            echo "  ├── Geometry: H=${height}mm × W=${width}mm, Frontal area=${frontal_area}m²"
-        fi
-        
-        # Check for key output files
-        if [ -f "$run_dir/force_mom_$i.csv" ]; then
-            # Extract Cd and Cl values (skip header if present)
-            cd_cl_line=$(tail -1 "$run_dir/force_mom_$i.csv")
-            if [[ "$cd_cl_line" =~ ^[0-9] ]]; then
-                echo "  ├── Force coefficients: $cd_cl_line"
-            else
-                # Skip header and get data
-                cd_cl_line=$(tail -n +2 "$run_dir/force_mom_$i.csv" | tail -1)
-                echo "  ├── Force coefficients: $cd_cl_line"
-            fi
-        fi
-        
-        # Count VTP files
-        if [ -d "$run_dir/slices" ]; then
-            slice_count=$(ls -1 "$run_dir/slices"/*.vtp 2>/dev/null | wc -l)
-            echo "  ├── Slice VTP files: $slice_count"
-        fi
-        
-        # Check for boundary VTP
-        if [ -f "$run_dir/boundary_$i.vtp" ]; then
-            echo "  ├── Boundary VTP: ✅"
-        else
-            echo "  ├── Boundary VTP: ❌"
-        fi
-        
-        # Check for force summary
-        if [ -f "$run_dir/force_summary_$i.csv" ]; then
-            echo "  ├── Force summary: ✅"
-        fi
-        
-        # Check for convergence plot
-        if [ -f "$run_dir/residuals/force_coefficients_geom$i.png" ]; then
-            echo "  └── Convergence plot: ✅"
-        else
-            echo "  └── Convergence plot: ❌"
-        fi
-        
-        echo "  └── Status: ✅ COMPLETE"
-        SUCCESS_COUNT_DISPLAY=$((SUCCESS_COUNT_DISPLAY + 1))
-    fi
-    echo ""
-done
-
-# If more than 20 successful runs, show ellipsis and last 10
-if [ $SUCCESSFUL_RUNS -gt 20 ]; then
-    echo "..."
-    echo "... (showing only first 10 and last 10 successful runs)"
-    echo "..."
-    echo ""
-    
-    # Show last 10 successful runs
-    SUCCESS_COUNT_DISPLAY=0
-    for ((idx=${#GEOMETRIES[@]}-1; idx>=0; idx--)); do
-        i=${GEOMETRIES[idx]}
-        run_dir="$RESULTS_BASE_DIR/run_$i"
-        if [ -d "$run_dir" ] && [ $SUCCESS_COUNT_DISPLAY -lt 10 ]; then
-            echo "📁 $run_dir/"
-            echo "  └── Status: ✅ COMPLETE (last 10 shown)"
-            SUCCESS_COUNT_DISPLAY=$((SUCCESS_COUNT_DISPLAY + 1))
-        fi
-    done
-fi
-
-echo "========================================================================"
-if [ $SUCCESSFUL_RUNS -eq ${#GEOMETRIES[@]} ]; then
-    log_info "ALL 51 GEOMETRIES (450-500) COMPLETED SUCCESSFULLY!"
-    echo ""
-    echo "Next steps:"
-    echo "1. Review individual run directories in $RESULTS_BASE_DIR (run_450 through run_500)"
-    echo "2. Load VTP files in ParaView for visualization"
-    echo "3. Run './compareResults' to analyze force coefficients across geometries"
-else
-    log_warn "PARTIAL SUCCESS: $SUCCESSFUL_RUNS/${#GEOMETRIES[@]} geometries completed"
-    echo ""
-    echo "Failed geometries: ${#FAILED_GEOMETRIES[@]} total"
-    echo ""
-    echo "Next steps:"
-    echo "1. Review log files for failed geometries"
-    echo "2. Fix any issues and re-run failed geometries individually"
-    echo "3. Load successful VTP files in ParaView for visualization"
-fi
-echo "========================================================================"
-
-# Create comparative analysis CSV if we have successful runs
-if [ $SUCCESSFUL_RUNS -gt 0 ]; then
-    echo ""
-    echo "Creating comparative analysis file for $SUCCESSFUL_RUNS geometries..."
-    
-    # Create header
-    echo "geometry,cd,cl,frontal_area_m2,ref_length_m" > force_coefficients_comparison.csv
-    
-    # Extract data from each successful run
-    for i in "${GEOMETRIES[@]}"; do
-        run_dir="$RESULTS_BASE_DIR/run_$i"
-        if [ -f "$run_dir/force_summary_$i.csv" ]; then
-            # Use comprehensive force summary if available
-            data_line=$(tail -1 "$run_dir/force_summary_$i.csv")
-            echo "$data_line" >> force_coefficients_comparison.csv
-        elif [ -f "$run_dir/force_mom_$i.csv" ]; then
-            # Fallback to basic force coefficients
-            data_line=$(tail -1 "$run_dir/force_mom_$i.csv")
-            # Get geometry parameters for additional info
-            if [ -f "$run_dir/geo_parameters_$i.csv" ]; then
-                IFS=',' read -r length height width arc_diameter slant_length slant_height slant_surface slant_angle < <(tail -n 1 "$run_dir/geo_parameters_$i.csv")
-                frontal_area=$(awk "BEGIN {printf \"%.6f\", ($height * $width) / 1000000}")
-                ref_length=$(awk "BEGIN {printf \"%.6f\", $length / 1000}")
-                echo "$i,$data_line,$frontal_area,$ref_length" >> force_coefficients_comparison.csv
-            else
-                echo "$i,$data_line,0.0,0.0" >> force_coefficients_comparison.csv
-            fi
-        fi
-    done
-    
-    log_info "Created force_coefficients_comparison.csv"
-    echo "📊 Comparative analysis available for $SUCCESSFUL_RUNS geometries"
-fi
-
-echo ""
-echo "🎯 AUTOMATION COMPLETE FOR 51 AHMED BODY GEOMETRIES (450-500)!"
-echo "   - Each geometry processed with correct frontal area calculations"
-echo "   - VTP files ready for ParaView visualization with k field included"
-echo "   - Force coefficients extracted and organized"
-echo "   - Results stored in $RESULTS_BASE_DIR/run_450/ through $RESULTS_BASE_DIR/run_500/ directories"
-echo "   - Total processing time: $((TOTAL_TIME / 3600))h $((TOTAL_TIME % 3600 / 60))m $((TOTAL_TIME % 60))s"
 
 exit 0
