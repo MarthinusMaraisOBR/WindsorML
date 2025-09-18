@@ -28,10 +28,10 @@ mergeTolerance 1E-8;
 // - to 'snap' the mesh boundary to the surface
 geometry
 {
-    ahmed_1.stl
+    windsor_1.stl
     {
         type triSurfaceMesh;
-        name ahmed;
+        name windsor;
     }
 
     refinementBox
@@ -109,7 +109,7 @@ castellatedMeshControls
     features
     (
         {
-            file "ahmed_1.eMesh";
+            file "windsor_1.eMesh";
             level 8;
         }
     );
@@ -127,7 +127,7 @@ castellatedMeshControls
 
     refinementSurfaces
     {
-        ahmed
+        windsor
         {
             // Surface-wise min and max refinement level
             level (6 8); // original was 8 8 // 5 7
@@ -137,7 +137,7 @@ castellatedMeshControls
             patchInfo
             {
                 type wall;
-                inGroups (ahmedGroup);
+                inGroups (windsorGroup);
             }
         }
     }
@@ -254,7 +254,7 @@ addLayersControls
     firstLayerThickness 1.2;
     layers
     {
-        "ahmed.*"
+        "windsor.*"
         {
             nSurfaceLayers 3;
             expansionRatio 1.5;

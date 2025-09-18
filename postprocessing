@@ -2,7 +2,7 @@
 cd ${0%/*} || exit 1    # Run from this directory
 
 # Source OpenFOAM environment
-source /usr/lib/openfoam/openfoam2412/etc/bashrc
+source /home/g19user/OpenFOAM-v2412/etc/bashrc
 
 # ENHANCED: Better parameter handling with validation
 if [ $# -eq 0 ]; then
@@ -21,7 +21,7 @@ RUN_DIR="$RESULTS_BASE_DIR/run_$GEOM_NUM"
 # Validate geometry number (UPDATED for 450-500 geometries)
 if ! [[ "$GEOM_NUM" =~ ^(4[5-9][0-9]|500)$ ]]; then
     echo "❌ ERROR: Invalid geometry number '$GEOM_NUM'"
-    echo "Geometry number must be between 450 and 500 (inclusive)"
+    echo "Geometry number must be between 1 and 50 (inclusive)"
     exit 1
 fi
 

@@ -124,6 +124,16 @@ if [ ! -f "system/forceCoeffs1.orig" ]; then
     log_info "Created backup: system/forceCoeffs1.orig"
 fi
 
+if [ ! -f "system/surfaceFeatureExtractDict.orig" ]; then
+    cp system/surfaceFeatureExtractDict system/surfaceFeatureExtractDict.orig
+    log_info "Created backup: system/surfaceFeatureExtractDict.orig"
+fi
+
+if [ ! -f "system/snappyHexMeshDict.orig" ]; then
+    cp system/snappyHexMeshDict system/snappyHexMeshDict.orig
+    log_info "Created backup: system/snappyHexMeshDict.orig"
+fi
+
 # Function to update dictionary files for Windsor geometry
 update_geometry_references() {
     local geom_num=$1
@@ -139,7 +149,7 @@ update_geometry_references() {
     sed -i "s/\"windsor_[0-9]\+\.eMesh\"/\"windsor_$geom_num.eMesh\"/g" system/snappyHexMeshDict
     sed -i "s/\"ahmed_[0-9]\+\.eMesh\"/\"windsor_$geom_num.eMesh\"/g" system/snappyHexMeshDict
     
-    # Update patch name from ahmed to windsor
+    # Update patch name to windsor
     sed -i "s/name ahmed/name windsor/g" system/snappyHexMeshDict
     
     # Update forceCoeffs1 with correct reference area
@@ -154,23 +164,28 @@ update_force_coeffs_reference_area() {
     log_step "  Updating forceCoeffs1 reference area for geometry $geom_num..."
     
     if [ -f "geometries/geo_parameters_$geom_num.csv" ]; then
-        # Read the CSV file
-        IFS=',' read -r length height width arc_diameter slant_length slant_height slant_surface slant_angle < <(tail -n 1 "geometries/geo_parameters_$geom_num.csv")
+        # Read the CSV file (skip header) - UPDATED for actual Windsor format
+        # Format: ratio_length_front_rear,ratio_length_back_fast,ratio_height_nose_windshield,ratio_height_fast_back,side_taper,clearance,bottom_taper_angle,frontal_area
+        IFS=',' read -r ratio_length_front_rear ratio_length_back_fast ratio_height_nose_windshield ratio_height_fast_back side_taper clearance bottom_taper_angle frontal_area < <(tail -n 1 "geometries/geo_parameters_$geom_num.csv")
         
-        # Calculate frontal area (height * width) and convert from mm² to m²
-        frontal_area=$(awk "BEGIN {printf \"%.6f\", ($height * $width) / 1000000}")
-        ref_length=$(awk "BEGIN {printf \"%.6f\", $length / 1000}")
+        # Use the frontal_area directly from the file (already in m²)
+        # Windsor body reference length is typically 1.044m based on standard model
+        ref_length="1.044"  # Standard Windsor body length in meters
         
-        echo "    Body dimensions: Height=$height mm, Width=$width mm, Length=$length mm"
-        echo "    Calculated frontal area: $frontal_area m²"
+        echo "    Windsor geometry parameters:"
+        echo "    Clearance: $clearance mm"
+        echo "    Side taper: $side_taper"
+        echo "    Bottom taper angle: $bottom_taper_angle"
+        echo "    Frontal area: $frontal_area m²"
         echo "    Reference length: $ref_length m"
         
         # Update forceCoeffs1 file
         sed -i "s/Aref.*$/Aref        $frontal_area;/" system/forceCoeffs1
         sed -i "s/lRef.*$/lRef        $ref_length;/" system/forceCoeffs1
         
-        # Also update patch name to windsor (or windsorGroup)
+        # Update patch name to windsor
         sed -i "s/patches.*ahmed.*;/patches     ( windsor );/g" system/forceCoeffs1
+        sed -i "s/patches.*ahmedGroup.*;/patches     ( windsor );/g" system/forceCoeffs1
         
         log_info "Updated forceCoeffs1 with Aref=$frontal_area m² and lRef=$ref_length m"
         return 0
@@ -232,7 +247,7 @@ run_single_geometry() {
     
     # Step 6: Run postprocessing
     log_step "Step 6: Running postprocessing for geometry $geom_num..."
-    ./postprocessing $geom_num
+    ./postprocessing_windsor $geom_num
     local post_status=$?
     
     if [ $post_status -ne 0 ]; then
@@ -274,6 +289,7 @@ run_single_geometry() {
 SUCCESSFUL_RUNS=0
 FAILED_RUNS=0
 FAILED_GEOMETRIES=()
+CURRENT_GEOM=0
 
 echo ""
 echo "Starting batch processing for 50 Windsor geometries..."

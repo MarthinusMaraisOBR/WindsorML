@@ -34,41 +34,40 @@
         enabled true;
         writeControl    writeTime;
    }
-    cpt
-    {
-        type                pressure;
-        libs ("libfieldFunctionObjects.so");
-        enabled             true;
-        mode           totalCoeff;
-        writeControl        writeTime;
-	p               p;
+   cpt
+{
+    type                pressure;
+    libs ("libfieldFunctionObjects.so");
+    enabled             true;
+    mode           totalCoeff;
+    writeControl        writeTime;
+    p               p;
     U               U;
     rho             rho;
 
     rho             rhoInf;
-    pInf            101325;
-    pRef            101325;
-    UInf            (1 0 0);
+    pInf            37330.4;
+    pRef            37330.4;
+    UInf            (40 0 0);
 
-    rhoInf          1;
+    rhoInf          1.31;
+}
 
-    }
-    cp
-    {
-        type                pressure;
-        libs ("libfieldFunctionObjects.so");
-        enabled             true;
-        mode           staticCoeff;
-        writeControl        writeTime;
-        p               p;
+cp
+{
+    type                pressure;
+    libs ("libfieldFunctionObjects.so");
+    enabled             true;
+    mode           staticCoeff;
+    writeControl        writeTime;
+    p               p;
     U               U;
     rho             rho;
 
     rho             rhoInf;
-    pInf            101325;
-    pRef            101325;
-    UInf            (1 0 0);
+    pInf            37330.4;
+    pRef            37330.4;
+    UInf            (40 0 0);
 
-    rhoInf          1;
-
-    }
+    rhoInf          1.31;
+}

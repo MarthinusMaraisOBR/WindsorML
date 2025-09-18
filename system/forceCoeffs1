@@ -15,18 +15,18 @@ forceCoeffs1
     
     log         yes;
     
-    patches     ( ahmedGroup );
+    patches     ( windsor );
     rho         rhoInf;
-    rhoInf      1;
+    rhoInf      1.31;
     
     liftDir     (0 0 1);
     dragDir     (1 0 0);
     CofR        (-0.502 0 0);
     pitchAxis   (0 1 0);
     
-    magUInf     1;
-    lRef        0.814429;
-    Aref        0.108701;
+    magUInf     40;
+    lRef        1.044;
+    Aref        0.11834229570404219;
     
     // Specify ONLY what you want calculated
     dragForceComponents     (Total);    // Only total drag (Cd, Cd(f), Cd(r))

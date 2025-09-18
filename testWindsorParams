@@ -1,0 +1,70 @@
+#!/bin/bash
+# Test script to verify geo_parameters reading for Windsor bodies
+
+echo "========================================================================"
+echo "Testing Windsor Geometry Parameter File Reading"
+echo "========================================================================"
+
+# Test with geometry 1
+GEOM_NUM=1
+GEO_PARAMS_FILE="geometries/geo_parameters_$GEOM_NUM.csv"
+
+if [ -f "$GEO_PARAMS_FILE" ]; then
+    echo "Reading $GEO_PARAMS_FILE..."
+    echo ""
+    
+    # Show the header
+    echo "Header line:"
+    head -n 1 "$GEO_PARAMS_FILE"
+    echo ""
+    
+    # Show the data
+    echo "Data line:"
+    tail -n 1 "$GEO_PARAMS_FILE"
+    echo ""
+    
+    # Parse the values
+    IFS=',' read -r ratio_length_front_rear ratio_length_back_fast ratio_height_nose_windshield ratio_height_fast_back side_taper clearance bottom_taper_angle frontal_area < <(tail -n 1 "$GEO_PARAMS_FILE")
+    
+    echo "Parsed values:"
+    echo "  ratio_length_front_rear: $ratio_length_front_rear"
+    echo "  ratio_length_back_fast: $ratio_length_back_fast"
+    echo "  ratio_height_nose_windshield: $ratio_height_nose_windshield"
+    echo "  ratio_height_fast_back: $ratio_height_fast_back"
+    echo "  side_taper: $side_taper"
+    echo "  clearance: $clearance"
+    echo "  bottom_taper_angle: $bottom_taper_angle"
+    echo "  frontal_area: $frontal_area m²"
+    echo ""
+    
+    # Values for forceCoeffs1
+    ref_length="1.044"  # Standard Windsor body length in meters
+    
+    echo "Values for forceCoeffs1:"
+    echo "  Aref: $frontal_area"
+    echo "  lRef: $ref_length"
+    echo ""
+    
+    # Show what the sed commands would do
+    echo "Commands that would update forceCoeffs1:"
+    echo "  sed -i \"s/Aref.*$/Aref        $frontal_area;/\" system/forceCoeffs1"
+    echo "  sed -i \"s/lRef.*$/lRef        $ref_length;/\" system/forceCoeffs1"
+    echo ""
+    
+    # Test with a few more geometries to see variation
+    echo "Frontal areas for first 5 geometries:"
+    for i in {1..5}; do
+        if [ -f "geometries/geo_parameters_$i.csv" ]; then
+            frontal_area_test=$(tail -n 1 "geometries/geo_parameters_$i.csv" | cut -d',' -f8)
+            echo "  Geometry $i: $frontal_area_test m²"
+        fi
+    done
+    
+else
+    echo "ERROR: $GEO_PARAMS_FILE not found!"
+fi
+
+echo ""
+echo "========================================================================"
+echo "TEST COMPLETE"
+echo "========================================================================"

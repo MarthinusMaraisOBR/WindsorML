@@ -1,0 +1,325 @@
+#!/bin/bash
+# Script to validate and prepare Windsor body geometry setup
+# Ensures all files are ready before running batch simulations
+
+cd ${0%/*} || exit 1    # Run from this directory
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+log_info() { echo -e "${GREEN}  ✅ $1${NC}"; }
+log_warn() { echo -e "${YELLOW}  ⚠️  $1${NC}"; }
+log_error() { echo -e "${RED}  ❌ $1${NC}"; }
+log_step() { echo -e "${BLUE}$1${NC}"; }
+
+echo "========================================================================"
+echo "Windsor Body Geometry Setup Validation"
+echo "========================================================================"
+
+READY=true
+TOTAL_GEOMETRIES=50
+
+# 1. Check OpenFOAM environment
+log_step "1. Checking OpenFOAM environment..."
+if [ -z "$WM_PROJECT" ]; then
+    log_error "OpenFOAM environment not loaded"
+    echo "   Please run: source /usr/lib/openfoam/openfoam2412/etc/bashrc"
+    READY=false
+else
+    log_info "OpenFOAM environment loaded: $WM_PROJECT $WM_PROJECT_VERSION"
+fi
+
+# 2. Check geometry STL files
+echo ""
+log_step "2. Checking Windsor geometry STL files..."
+
+STL_COUNT=0
+MISSING_STL=()
+
+for i in $(seq 1 $TOTAL_GEOMETRIES); do
+    if [ -f "constant/triSurface/windsor_$i.stl" ]; then
+        STL_COUNT=$((STL_COUNT + 1))
+    else
+        MISSING_STL+=($i)
+    fi
+done
+
+if [ $STL_COUNT -eq $TOTAL_GEOMETRIES ]; then
+    log_info "All $TOTAL_GEOMETRIES Windsor STL files found"
+else
+    log_error "Found $STL_COUNT/$TOTAL_GEOMETRIES STL files"
+    echo "   Missing STL files for geometries: ${MISSING_STL[@]}"
+    READY=false
+fi
+
+# 3. Check geometry parameter files
+echo ""
+log_step "3. Checking geometry parameter files..."
+
+if [ ! -d "geometries" ]; then
+    mkdir -p geometries
+    log_warn "Created geometries/ directory"
+fi
+
+PARAM_COUNT=0
+MISSING_PARAMS=()
+
+for i in $(seq 1 $TOTAL_GEOMETRIES); do
+    if [ -f "geometries/geo_parameters_$i.csv" ]; then
+        # Validate CSV format
+        if [ $(wc -l < "geometries/geo_parameters_$i.csv") -ge 2 ]; then
+            PARAM_COUNT=$((PARAM_COUNT + 1))
+        else
+            log_warn "Invalid format in geo_parameters_$i.csv (needs header + data row)"
+            MISSING_PARAMS+=($i)
+        fi
+    else
+        MISSING_PARAMS+=($i)
+    fi
+done
+
+if [ $PARAM_COUNT -eq $TOTAL_GEOMETRIES ]; then
+    log_info "All $TOTAL_GEOMETRIES parameter files found and valid"
+else
+    log_error "Found $PARAM_COUNT/$TOTAL_GEOMETRIES valid parameter files"
+    
+    if [ ${#MISSING_PARAMS[@]} -gt 0 ]; then
+        echo "   Missing/invalid parameter files for geometries: ${MISSING_PARAMS[@]}"
+        echo ""
+        echo "   Creating template for missing files..."
+        
+        # Create template parameter file
+        cat > geometries/template_geo_parameters.csv << 'EOF'
+body-length,body-height,body-width,front-arc-diameter,slant-angle-length,slant-angle-height,slant-surface-length,slant-angle-degrees
+1044.0,338.0,380.0,100.0,222.0,150.0,268.0,34.0
+EOF
+        
+        # Create missing parameter files with template values
+        for i in "${MISSING_PARAMS[@]}"; do
+            if [ ! -f "geometries/geo_parameters_$i.csv" ]; then
+                cp geometries/template_geo_parameters.csv "geometries/geo_parameters_$i.csv"
+                log_warn "Created template geo_parameters_$i.csv - UPDATE WITH CORRECT VALUES!"
+            fi
+        done
+        
+        echo ""
+        echo "   ⚠️  IMPORTANT: Update the template parameter files with correct dimensions!"
+        echo "   Template values are just placeholders."
+        READY=false
+    fi
+fi
+
+# 4. Check required system files
+echo ""
+log_step "4. Checking required system files..."
+
+REQUIRED_SYSTEM_FILES=(
+    "system/blockMeshDict"
+    "system/controlDict"
+    "system/decomposeParDict"
+    "system/fvSchemes"
+    "system/fvSolution"
+    "system/snappyHexMeshDict"
+    "system/surfaceFeatureExtractDict"
+    "system/forceCoeffs1"
+)
+
+SYSTEM_OK=true
+for file in "${REQUIRED_SYSTEM_FILES[@]}"; do
+    if [ -f "$file" ]; then
+        log_info "Found $file"
+    else
+        log_error "Missing $file"
+        SYSTEM_OK=false
+        READY=false
+    fi
+done
+
+# 5. Check forceCoeffs1 configuration
+echo ""
+log_step "5. Checking forceCoeffs1 configuration..."
+
+if [ -f "system/forceCoeffs1" ]; then
+    if grep -q "lRef" system/forceCoeffs1 && grep -q "Aref" system/forceCoeffs1; then
+        log_info "lRef and Aref parameters found in forceCoeffs1"
+        
+        # Check patch name
+        if grep -q "windsor\|ahmedGroup" system/forceCoeffs1; then
+            log_info "Patch configuration found"
+        else
+            log_warn "Patch name may need updating to 'windsor'"
+        fi
+    else
+        log_error "Missing lRef or Aref parameters in forceCoeffs1"
+        READY=false
+    fi
+fi
+
+# 6. Check cutting plane configuration
+echo ""
+log_step "6. Checking cutting plane configuration..."
+
+if [ -f "system/cuttingPlane" ]; then
+    log_info "Found system/cuttingPlane"
+    
+    # Count defined planes
+    X_PLANES=$(grep -c "slice_x" system/cuttingPlane)
+    Y_PLANES=$(grep -c "slice_y" system/cuttingPlane)
+    Z_PLANES=$(grep -c "slice_z" system/cuttingPlane)
+    
+    echo "   X-direction planes: $X_PLANES"
+    echo "   Y-direction planes: $Y_PLANES"
+    echo "   Z-direction planes: $Z_PLANES"
+else
+    log_warn "No system/cuttingPlane file found"
+    echo "   VTP slice generation will be skipped"
+fi
+
+# 7. Check script files
+echo ""
+log_step "7. Checking required scripts..."
+
+REQUIRED_SCRIPTS=(
+    "Allmesh"
+    "Allrun"
+    "allclean"
+    "postprocessing_windsor"
+    "runAllGeometries"
+)
+
+SCRIPTS_OK=true
+for script in "${REQUIRED_SCRIPTS[@]}"; do
+    if [ -f "$script" ]; then
+        if [ -x "$script" ]; then
+            log_info "$script (executable)"
+        else
+            log_warn "$script (not executable - fixing...)"
+            chmod +x "$script"
+        fi
+    else
+        log_error "Missing $script"
+        SCRIPTS_OK=false
+        READY=false
+    fi
+done
+
+# 8. Create backup of original files
+echo ""
+log_step "8. Creating backups of original dictionary files..."
+
+BACKUP_FILES=(
+    "system/surfaceFeatureExtractDict"
+    "system/snappyHexMeshDict"
+    "system/forceCoeffs1"
+)
+
+for file in "${BACKUP_FILES[@]}"; do
+    if [ -f "$file" ] && [ ! -f "$file.orig" ]; then
+        cp "$file" "$file.orig"
+        log_info "Backed up $file"
+    elif [ -f "$file.orig" ]; then
+        log_info "Backup already exists: $file.orig"
+    fi
+done
+
+# 9. Check results directory
+echo ""
+log_step "9. Checking results directory..."
+
+RESULTS_DIR="/mnt/windows/WINDSOR_RUNS"
+
+if [ -d "$RESULTS_DIR" ]; then
+    log_info "Results directory exists: $RESULTS_DIR"
+    
+    # Check write permissions
+    if touch "$RESULTS_DIR/.test_write" 2>/dev/null; then
+        rm "$RESULTS_DIR/.test_write"
+        log_info "Write permissions confirmed"
+    else
+        log_error "No write permissions to $RESULTS_DIR"
+        READY=false
+    fi
+else
+    log_warn "Results directory doesn't exist yet: $RESULTS_DIR"
+    echo "   It will be created when running simulations"
+fi
+
+# 10. Display sample geometry parameters
+echo ""
+log_step "10. Sample geometry parameters..."
+
+if [ -f "geometries/geo_parameters_1.csv" ]; then
+    echo "Sample from geo_parameters_1.csv:"
+    head -2 geometries/geo_parameters_1.csv | column -t -s ','
+fi
+
+# Summary
+echo ""
+echo "========================================================================"
+echo "VALIDATION SUMMARY"
+echo "========================================================================"
+
+if [ "$READY" = true ]; then
+    echo -e "${GREEN}✅ READY TO RUN!${NC}"
+    echo ""
+    echo "All checks passed. You can now run:"
+    echo "  ./runAllGeometries    # To run all 50 geometries"
+    echo ""
+    echo "Or run individual geometries:"
+    echo "  ./runSingleGeometry 1  # To test geometry 1"
+    
+    # Create single geometry test script
+    cat > runSingleGeometry << 'EOF'
+#!/bin/bash
+# Test script to run a single Windsor geometry
+
+if [ $# -eq 0 ]; then
+    echo "Usage: $0 <geometry_number>"
+    echo "Example: $0 1"
+    exit 1
+fi
+
+GEOM_NUM=$1
+
+# Source the main script functions
+source ./runAllGeometries
+
+# Run single geometry
+run_single_geometry $GEOM_NUM
+EOF
+    
+    chmod +x runSingleGeometry
+    echo ""
+    echo "Created runSingleGeometry script for testing individual geometries"
+    
+else
+    echo -e "${RED}❌ NOT READY${NC}"
+    echo ""
+    echo "Please fix the issues above before running simulations."
+    echo ""
+    echo "Critical issues to resolve:"
+    
+    if [ $STL_COUNT -ne $TOTAL_GEOMETRIES ]; then
+        echo "  - Add missing STL files to constant/triSurface/"
+    fi
+    
+    if [ $PARAM_COUNT -ne $TOTAL_GEOMETRIES ]; then
+        echo "  - Update geometry parameter files in geometries/"
+    fi
+    
+    if [ "$SYSTEM_OK" = false ]; then
+        echo "  - Fix missing system files"
+    fi
+    
+    if [ "$SCRIPTS_OK" = false ]; then
+        echo "  - Add missing script files"
+    fi
+fi
+
+echo "========================================================================"
+
+exit 0

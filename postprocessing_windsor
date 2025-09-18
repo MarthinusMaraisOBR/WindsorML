@@ -1,0 +1,528 @@
+#!/bin/bash
+cd ${0%/*} || exit 1    # Run from this directory
+
+# Source OpenFOAM environment
+source /home/g19user/OpenFOAM-v2412/etc/bashrc
+
+# ENHANCED: Better parameter handling with validation
+if [ $# -eq 0 ]; then
+    echo "❌ ERROR: No geometry number provided!"
+    echo "Usage: $0 <geometry_number>"
+    echo "Example: $0 1"
+    exit 1
+fi
+
+GEOM_NUM=$1
+
+# UPDATED: Results directory for Windsor bodies
+RESULTS_BASE_DIR="/mnt/windows/WINDSOR_RUNS"
+RUN_DIR="$RESULTS_BASE_DIR/run_$GEOM_NUM"
+
+# Validate geometry number (UPDATED for 1-50 Windsor geometries)
+if ! [[ "$GEOM_NUM" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+    echo "❌ ERROR: Invalid geometry number '$GEOM_NUM'"
+    echo "Geometry number must be between 1 and 50 (inclusive)"
+    exit 1
+fi
+
+echo "Creating Organized Postprocessing Setup - $RUN_DIR Directory Structure"
+echo "=================================================================="
+echo "🎯 Processing Windsor geometry: $GEOM_NUM"
+echo "📁 Target directory: $RUN_DIR"
+echo "📁 Results base directory: $RESULTS_BASE_DIR"
+
+# Create results directory if it doesn't exist
+echo ""
+echo "Ensuring results directory structure exists..."
+if [ ! -d "$RESULTS_BASE_DIR" ]; then
+    mkdir -p "$RESULTS_BASE_DIR"
+    if [ $? -eq 0 ]; then
+        echo "  ✅ Created results directory: $RESULTS_BASE_DIR"
+    else
+        echo "  ❌ Failed to create results directory: $RESULTS_BASE_DIR"
+        echo "  Please check permissions for /mnt/windows/"
+        exit 1
+    fi
+else
+    echo "  ✅ Results directory already exists: $RESULTS_BASE_DIR"
+fi
+
+# Test write permissions
+TEST_FILE="$RESULTS_BASE_DIR/.test_write_permissions_$$"
+if touch "$TEST_FILE" 2>/dev/null; then
+    rm -f "$TEST_FILE"
+    echo "  ✅ Write permissions confirmed for $RESULTS_BASE_DIR"
+else
+    echo "  ❌ Cannot write to $RESULTS_BASE_DIR"
+    echo "  Please check permissions for /mnt/windows/"
+    exit 1
+fi
+
+# ENHANCED: Validate required files exist before starting
+echo ""
+echo "Pre-flight validation:"
+echo "  Checking for required geometry files..."
+
+# Check if geometry-specific STL exists (Windsor bodies)
+if [ ! -f "constant/triSurface/windsor_$GEOM_NUM.stl" ]; then
+    echo "  ❌ Missing: constant/triSurface/windsor_$GEOM_NUM.stl"
+    exit 1
+fi
+echo "  ✅ Found: constant/triSurface/windsor_$GEOM_NUM.stl"
+
+# Check if geometry parameters exist
+if [ ! -f "geometries/geo_parameters_$GEOM_NUM.csv" ]; then
+    echo "  ❌ Missing: geometries/geo_parameters_$GEOM_NUM.csv"
+    exit 1
+fi
+echo "  ✅ Found: geometries/geo_parameters_$GEOM_NUM.csv"
+
+# Check if system files exist
+if [ ! -f "system/forceCoeffs1" ]; then
+    echo "  ❌ Missing: system/forceCoeffs1"
+    exit 1
+fi
+echo "  ✅ Found: system/forceCoeffs1"
+
+# Step 1: Create organized directory structure
+echo ""
+echo "Step 1: Creating organized $RUN_DIR directory structure..."
+
+# Remove existing directory if it exists
+if [ -d "$RUN_DIR" ]; then
+    echo "  🔄 Removing existing $RUN_DIR directory..."
+    rm -rf "$RUN_DIR"
+fi
+
+# Create organized directory structure
+mkdir -p $RUN_DIR/slices
+mkdir -p $RUN_DIR/logs
+mkdir -p $RUN_DIR/residuals
+mkdir -p $RUN_DIR/data
+mkdir -p postProcessing_temp
+
+echo "  ✓ Created $RUN_DIR/"
+echo "  ✓ Created $RUN_DIR/slices/ (for VTP cutting plane files)"
+echo "  ✓ Created $RUN_DIR/logs/ (for all log files)"
+echo "  ✓ Created $RUN_DIR/residuals/ (for PNG plot files)"
+echo "  ✓ Created $RUN_DIR/data/ (for DAT data files)"
+echo "  ✓ Created temporary postProcessing directory"
+
+# Step 2: Handle parallel case reconstruction
+echo ""
+echo "Step 2: Checking for parallel case and reconstruction needs..."
+
+# Check if this is a parallel case
+PROCESSOR_DIRS=$(ls -d processor* 2>/dev/null | head -1)
+
+if [ ! -z "$PROCESSOR_DIRS" ]; then
+    echo "  ✅ Detected parallel case (processor directories found)"
+    
+    # Find the latest time from processor directories
+    echo "  Finding latest simulation time from processor directories..."
+    LATEST_PROC_TIME=$(ls processor0/ | grep "^[0-9]" | sort -n | tail -1)
+    
+    if [ ! -z "$LATEST_PROC_TIME" ]; then
+        echo "  ✅ Latest time found in processors: $LATEST_PROC_TIME"
+        
+        # Check if this time is already reconstructed
+        if [ -d "$LATEST_PROC_TIME" ]; then
+            echo "  ✅ Time $LATEST_PROC_TIME already reconstructed - skipping reconstruction"
+            RECONSTRUCTION_TIME=$LATEST_PROC_TIME
+        else
+            echo "  🔄 Reconstructing parallel case for time $LATEST_PROC_TIME..."
+            reconstructPar -time $LATEST_PROC_TIME > log.reconstructPar 2>&1
+            
+            if [ $? -eq 0 ]; then
+                echo "  ✅ Successfully reconstructed time $LATEST_PROC_TIME"
+                RECONSTRUCTION_TIME=$LATEST_PROC_TIME
+            else
+                echo "  ⚠️  Reconstruction failed, trying with latestTime..."
+                reconstructPar -latestTime > log.reconstructPar_latest 2>&1
+                
+                if [ $? -eq 0 ]; then
+                    RECONSTRUCTION_TIME=$(ls -1 | grep "^[0-9]" | sort -n | tail -1)
+                    echo "  ✅ Successfully reconstructed latest time: $RECONSTRUCTION_TIME"
+                else
+                    echo "  ❌ Reconstruction failed completely"
+                    echo "  Check log.reconstructPar and log.reconstructPar_latest"
+                    echo "  Continuing with available time directories..."
+                    RECONSTRUCTION_TIME=""
+                fi
+            fi
+        fi
+    else
+        echo "  ⚠️  No time directories found in processor0/"
+        echo "  Continuing without reconstruction..."
+        RECONSTRUCTION_TIME=""
+    fi
+else
+    echo "  ✅ Serial case detected (no processor directories)"
+    RECONSTRUCTION_TIME=""
+fi
+
+# Step 3: Check for existing cutting planes configuration
+echo ""
+echo "Step 3: Checking for cutting planes configuration..."
+
+if [ -f "system/cuttingPlane" ]; then
+    echo "  ✅ Found existing system/cuttingPlane file - using it directly!"
+else
+    echo "  ⚠️  No existing cuttingPlane file found in system/"
+    echo "  Please make sure your system/cuttingPlane file exists before running this script"
+    exit 1
+fi
+
+# Step 4: Set Windsor body patch name
+echo ""
+echo "Step 4: Setting Windsor body patch name..."
+WINDSOR_PATCH="windsor"
+echo "  ✅ Using Windsor body patch: $WINDSOR_PATCH"
+
+# Step 4.5: Update force coefficients for current geometry
+echo ""
+echo "Step 4.5: Updating force coefficients for Windsor geometry $GEOM_NUM..."
+
+# Update force coefficients
+GEO_PARAMS_FILE="geometries/geo_parameters_$GEOM_NUM.csv"
+
+if [ -f "$GEO_PARAMS_FILE" ]; then
+    echo "  ✅ Found geometry parameters for geometry $GEOM_NUM: $GEO_PARAMS_FILE"
+    
+    # Read geometry dimensions
+    if [ $(wc -l < "$GEO_PARAMS_FILE") -lt 2 ]; then
+        echo "  ❌ Invalid geometry parameters file - missing data row"
+        exit 1
+    fi
+    
+    # Read CSV values (skip header) - UPDATED for actual Windsor format
+    # Format: ratio_length_front_rear,ratio_length_back_fast,ratio_height_nose_windshield,ratio_height_fast_back,side_taper,clearance,bottom_taper_angle,frontal_area
+    IFS=',' read -r ratio_length_front_rear ratio_length_back_fast ratio_height_nose_windshield ratio_height_fast_back side_taper clearance bottom_taper_angle frontal_area < <(tail -n 1 "$GEO_PARAMS_FILE")
+    
+    # Use the frontal_area directly from the file (already in m²)
+    # Windsor body reference length is typically 1.044m based on standard model
+    ref_length="1.044"  # Standard Windsor body length in meters
+    
+    echo "  📐 Windsor geometry parameters:"
+    echo "  📏 Clearance: $clearance mm"
+    echo "  📏 Side taper: $side_taper"
+    echo "  📏 Bottom taper angle: $bottom_taper_angle"
+    echo "  📏 Frontal area: $frontal_area m²"
+    echo "  📏 Reference length: $ref_length m"
+    echo "  🔧 Updating forceCoeffs1: Aref=$frontal_area m², lRef=$ref_length m"
+    
+    # Update system/forceCoeffs1 with correct values
+    cp system/forceCoeffs1 system/forceCoeffs1.backup.geom$GEOM_NUM
+    
+    sed -i "s/Aref.*$/Aref        $frontal_area;/" system/forceCoeffs1
+    sed -i "s/lRef.*$/lRef        $ref_length;/" system/forceCoeffs1
+    
+    # Update patch name to windsor
+    sed -i "s/patches.*ahmed.*;/patches     ( windsor );/g" system/forceCoeffs1
+    sed -i "s/patches.*ahmedGroup.*;/patches     ( windsor );/g" system/forceCoeffs1
+    
+    echo "  ✅ Force coefficients updated for Windsor geometry $GEOM_NUM"
+    echo "  💾 Backup created: system/forceCoeffs1.backup.geom$GEOM_NUM"
+else
+    echo "  ❌ Geometry parameters file not found: $GEO_PARAMS_FILE"
+    echo "  Cannot proceed without correct geometry parameters!"
+    exit 1
+fi
+
+# Step 5: Copy Windsor body STL file
+echo ""
+echo "Step 5: Copying Windsor body STL file for geometry $GEOM_NUM..."
+
+STL_SOURCE="constant/triSurface/windsor_$GEOM_NUM.stl"
+STL_TARGET="$RUN_DIR/windsor_$GEOM_NUM.stl"
+
+if [ -f "$STL_SOURCE" ]; then
+    echo "  ✅ Found geometry-specific STL file: $STL_SOURCE"
+    cp "$STL_SOURCE" "$STL_TARGET"
+    
+    if [ -f "$STL_TARGET" ]; then
+        STL_SIZE=$(du -h "$STL_TARGET" | cut -f1)
+        echo "  ✅ Created $STL_TARGET ($STL_SIZE)"
+    else
+        echo "  ❌ Failed to copy STL file"
+        exit 1
+    fi
+else
+    echo "  ❌ STL file not found: $STL_SOURCE"
+    exit 1
+fi
+
+# Step 6: Setup boundary VTP export
+echo ""
+echo "Step 6: Setting up boundary VTP export with enhanced fields..."
+
+cat > system/boundaryVTP_geom$GEOM_NUM << EOF
+/*--------------------------------*- C++ -*----------------------------------*\\
+| =========                 |                                                 |
+| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\\\    /   O peration     | Version:  v2412                                 |
+|   \\\\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\\\/     M anipulation  |                                                 |
+\\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      boundaryVTP_geom$GEOM_NUM;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+boundaryVTP_geom$GEOM_NUM
+{
+    type            surfaces;
+    libs            (sampling);
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    surfaceFormat   vtp;
+    
+    fields          
+    (
+        p
+        U
+        k
+        omega
+        nut
+        static(p)_coeff
+        total(p)_coeff
+        wallShearStress
+        yPlus
+    );
+    
+    interpolationScheme cellPoint;
+    
+    surfaces
+    (
+        windsorBody_geom$GEOM_NUM
+        {
+            type        patch;
+            patches     ($WINDSOR_PATCH);
+            interpolate true;
+        }
+    );
+}
+
+// ************************************************************************* //
+EOF
+
+echo "  ✅ Created boundary VTP export configuration for Windsor geometry $GEOM_NUM"
+
+# Step 7: Determine the time to use for postprocessing
+echo ""
+echo "Step 7: Determining time for postprocessing..."
+
+if [ ! -z "$RECONSTRUCTION_TIME" ]; then
+    echo "  ✅ Using reconstructed time: $RECONSTRUCTION_TIME"
+    PROCESS_TIME=$RECONSTRUCTION_TIME
+else
+    # Fallback to original time detection
+    AVAILABLE_TIMES=$(ls -1 | grep "^[0-9]" | sort -n)
+    LATEST_TIME=$(echo "$AVAILABLE_TIMES" | tail -1)
+    
+    if [ -z "$LATEST_TIME" ]; then
+        echo "  ⚠️  No time directories found, using time 0"
+        PROCESS_TIME=0
+    else
+        echo "  ✅ Found time directories: $AVAILABLE_TIMES"
+        echo "  ✅ Using latest time: $LATEST_TIME"
+        PROCESS_TIME=$LATEST_TIME
+    fi
+fi
+
+echo "  🎯 Processing at time: $PROCESS_TIME for Windsor geometry $GEOM_NUM"
+
+# Step 8: Execute postprocessing
+echo ""
+echo "Step 8: Executing postprocessing..."
+
+# 8a: Calculate vorticity
+echo "  8a: Calculating vorticity field..."
+postProcess -func vorticity -time $PROCESS_TIME > log.vorticity_geom$GEOM_NUM 2>&1
+
+if [ $? -eq 0 ] && [ -f "$PROCESS_TIME/vorticity" ]; then
+    echo "    ✅ Vorticity field calculated successfully"
+else
+    echo "    ⚠️  Vorticity calculation failed, continuing without vorticity"
+fi
+
+# 8b: Generate cutting planes
+echo "  8b: Generating cutting planes..."
+postProcess -func cuttingPlane -time $PROCESS_TIME > log.cutting_planes_geom$GEOM_NUM 2>&1
+CUTTING_STATUS=$?
+
+if [ $CUTTING_STATUS -eq 0 ]; then
+    echo "    ✅ Cutting planes command completed"
+    
+    # Find and copy VTP files
+    VTP_FILES_FOUND=$(find postProcessing -name "*.vtp" -path "*/cuttingPlane/*" 2>/dev/null)
+    VTP_COUNT=$(echo "$VTP_FILES_FOUND" | grep -v '^$' | wc -l)
+    
+    if [ $VTP_COUNT -gt 0 ]; then
+        echo "    ✅ Found $VTP_COUNT VTP files, copying to $RUN_DIR/slices/"
+        COPIED_COUNT=0
+        for vtp_file in $VTP_FILES_FOUND; do
+            if [ -f "$vtp_file" ]; then
+                VTP_BASENAME=$(basename "$vtp_file")
+                cp "$vtp_file" "$RUN_DIR/slices/$VTP_BASENAME"
+                if [ $? -eq 0 ]; then
+                    COPIED_COUNT=$((COPIED_COUNT + 1))
+                fi
+            fi
+        done
+        
+        echo "    ✅ Successfully copied $COPIED_COUNT slice files to $RUN_DIR/slices/"
+    else
+        echo "    ❌ ERROR: No VTP files found in postProcessing/cuttingPlane/"
+        exit 1
+    fi
+else
+    echo "    ❌ ERROR: Cutting planes generation failed with exit code: $CUTTING_STATUS"
+    exit 1
+fi
+
+# 8c: Generate boundary VTP
+echo "  8c: Generating boundary VTP with field data for geometry $GEOM_NUM..."
+postProcess -func "boundaryVTP_geom$GEOM_NUM" -time $PROCESS_TIME > log.boundary_vtp_geom$GEOM_NUM 2>&1
+BOUNDARY_STATUS=$?
+
+if [ $BOUNDARY_STATUS -eq 0 ]; then
+    echo "    ✅ Boundary VTP command completed"
+    
+    # Find and copy boundary VTP file
+    VTP_FILE=$(find postProcessing -name "*.vtp" -path "*/boundaryVTP_geom$GEOM_NUM/*" | head -1)
+    if [ -f "$VTP_FILE" ]; then
+        cp "$VTP_FILE" "$RUN_DIR/boundary_$GEOM_NUM.vtp"
+        
+        if [ -f "$RUN_DIR/boundary_$GEOM_NUM.vtp" ]; then
+            file_size=$(ls -lh "$RUN_DIR/boundary_$GEOM_NUM.vtp" | awk '{print $5}')
+            echo "    ✅ Successfully created $RUN_DIR/boundary_$GEOM_NUM.vtp ($file_size)"
+        else
+            echo "    ❌ ERROR: Failed to copy boundary VTP file"
+            exit 1
+        fi
+    else
+        echo "    ❌ ERROR: No boundary VTP file found"
+        exit 1
+    fi
+else
+    echo "    ❌ ERROR: Boundary VTP generation failed with exit code: $BOUNDARY_STATUS"
+    exit 1
+fi
+
+# 8d: Calculate forces and extract coefficients
+echo "  8d: Calculating forces and extracting coefficients..."
+
+# Run force calculations
+postProcess -func forces -time $PROCESS_TIME > log.forces_geom$GEOM_NUM 2>&1
+postProcess -func forceCoeffs1 -time $PROCESS_TIME > log.force_coeffs_geom$GEOM_NUM 2>&1
+
+# Extract force coefficients from log.simpleFoam
+LOG_FILE="log.simpleFoam"
+if [ -f "$LOG_FILE" ]; then
+    # Extract final Cd and Cl values from log
+    FINAL_CD=$(grep "Cd:" "$LOG_FILE" | grep -v "Cd(f)\|Cd(r)" | tail -1 | awk -F: '{print $2}' | awk '{print $1}')
+    FINAL_CL=$(grep "Cl:" "$LOG_FILE" | grep -v "Cl(f)\|Cl(r)" | tail -1 | awk -F: '{print $2}' | awk '{print $1}')
+    
+    if [ ! -z "$FINAL_CD" ] && [ ! -z "$FINAL_CL" ]; then
+        echo "cd,cl" > "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "$FINAL_CD,$FINAL_CL" >> "$RUN_DIR/force_mom_$GEOM_NUM.csv"
+        echo "    ✅ Created force coefficients file with Cd=$FINAL_CD, Cl=$FINAL_CL"
+        
+        # Create comprehensive summary
+        echo "geometry,cd,cl,aref,lref" > "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+        echo "$GEOM_NUM,$FINAL_CD,$FINAL_CL,$frontal_area,$ref_length" >> "$RUN_DIR/force_summary_$GEOM_NUM.csv"
+    else
+        echo "    ⚠️  Could not extract force coefficients from log"
+    fi
+fi
+
+# 8e: Copy geometry parameters file
+echo "  8e: Copying geometry parameters file..."
+cp "$GEO_PARAMS_FILE" "$RUN_DIR/geo_parameters_$GEOM_NUM.csv"
+echo "    ✅ Copied geometry parameters"
+
+# Step 9: Move log files to organized location
+echo ""
+echo "Step 9: Organizing log files..."
+
+LOG_FILES=(
+    "log.reconstructPar"
+    "log.vorticity_geom$GEOM_NUM"
+    "log.cutting_planes_geom$GEOM_NUM"
+    "log.boundary_vtp_geom$GEOM_NUM"
+    "log.forces_geom$GEOM_NUM"
+    "log.force_coeffs_geom$GEOM_NUM"
+)
+
+for log_file in "${LOG_FILES[@]}"; do
+    if [ -f "$log_file" ]; then
+        mv "$log_file" "$RUN_DIR/logs/"
+        echo "    ✅ Moved $log_file to logs/"
+    fi
+done
+
+# Step 10: Clean up temporary files
+echo ""
+echo "Step 10: Cleaning up..."
+
+rm -rf postProcessing
+rm -f system/boundaryVTP_geom$GEOM_NUM
+rm -rf postProcessing_temp
+
+echo "  ✅ Cleanup completed"
+
+# Step 11: Final verification
+echo ""
+echo "Step 11: Final verification..."
+echo "========================================================================"
+
+SUCCESS_COUNT=0
+TOTAL_FILES=6
+
+if [ -d "$RUN_DIR" ]; then
+    echo "📁 $RUN_DIR/ (Windsor Geometry $GEOM_NUM)"
+    
+    # Check slices
+    if [ -d "$RUN_DIR/slices" ]; then
+        SLICE_COUNT=$(ls -1 "$RUN_DIR/slices/"*.vtp 2>/dev/null | wc -l)
+        if [ $SLICE_COUNT -gt 0 ]; then
+            echo "  📁 slices/ ($SLICE_COUNT VTP files) ✅"
+            SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+        else
+            echo "  📁 slices/ (0 VTP files) ❌"
+        fi
+    fi
+    
+    # Check files
+    FILES=("windsor_$GEOM_NUM.stl" "boundary_$GEOM_NUM.vtp" "force_mom_$GEOM_NUM.csv" "geo_parameters_$GEOM_NUM.csv" "force_summary_$GEOM_NUM.csv")
+    for file in "${FILES[@]}"; do
+        if [ -f "$RUN_DIR/$file" ]; then
+            echo "  📄 $file ✅"
+            SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+        else
+            echo "  📄 $file ❌"
+        fi
+    done
+fi
+
+echo ""
+echo "============================================================================"
+echo "🎯 POSTPROCESSING COMPLETE FOR WINDSOR GEOMETRY $GEOM_NUM!"
+echo "============================================================================"
+
+if [ $SUCCESS_COUNT -eq $TOTAL_FILES ]; then
+    echo "🎉 SUCCESS: All critical files created successfully ($SUCCESS_COUNT/$TOTAL_FILES)"
+    echo "📁 Results saved to: $RUN_DIR"
+    EXIT_CODE=0
+else
+    echo "❌ FAILURE: Only $SUCCESS_COUNT/$TOTAL_FILES critical files created"
+    EXIT_CODE=1
+fi
+
+exit $EXIT_CODE

@@ -1,0 +1,43 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2212                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+forceCoeffs1
+{
+    type        forceCoeffs;
+    libs        (forces);
+    
+    writeControl    timeStep;
+    writeInterval   1;
+    
+    log         yes;
+    
+    patches     ( windsor );
+    rho         rhoInf;
+    rhoInf      1.31;
+    
+    liftDir     (0 0 1);
+    dragDir     (1 0 0);
+    CofR        (-0.502 0 0);
+    pitchAxis   (0 1 0);
+    
+    magUInf     40;
+    lRef        1.044;
+    Aref        0.11741143717883727;
+    
+    // Specify ONLY what you want calculated
+    dragForceComponents     (Total);    // Only total drag (Cd, Cd(f), Cd(r))
+    liftForceComponents     (Total);    // Only total lift (Cl, Cl(f), Cl(r))
+    
+    // Disable everything else
+    pitchMomentComponents   ();         // Disable CmPitch
+    rollMomentComponents    ();         // Disable CmRoll  
+    yawMomentComponents     ();         // Disable CmYaw
+    sideForceComponents     ();         // Disable Cs, Cs(f), Cs(r)
+}
+
+
+// ************************************************************************* //

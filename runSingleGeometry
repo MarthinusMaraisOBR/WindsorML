@@ -1,0 +1,16 @@
+#!/bin/bash
+# Test script to run a single Windsor geometry
+
+if [ $# -eq 0 ]; then
+    echo "Usage: $0 <geometry_number>"
+    echo "Example: $0 1"
+    exit 1
+fi
+
+GEOM_NUM=$1
+
+# Source the main script functions
+source ./runAllGeometries
+
+# Run single geometry
+run_single_geometry $GEOM_NUM
